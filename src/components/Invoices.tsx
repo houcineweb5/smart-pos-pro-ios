@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ActiveTab, Customer, Invoice, Language, Product, SaleItem, StoreConfig } from '../types';
+import { ActiveTab, Customer, Invoice, Language, Product, SaleItem, StoreConfig, Employee } from '../types';
 import { languages } from '../languages';
 import { Receipt, Search, Eye, EyeOff, Printer, X, DollarSign, Calendar, CheckSquare, AlertTriangle, Clock, Trash2, RotateCcw, MessageCircle, Share2, CheckCircle2, User, FileSpreadsheet, FileDown, ArrowRight, TrendingUp, Edit, Plus, Save, Camera, ScanBarcode } from 'lucide-react';
 import { generateBarcodeSvg } from '../utils/barcode';

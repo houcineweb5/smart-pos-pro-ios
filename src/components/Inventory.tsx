@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Product, Language, StoreConfig, Warehouse } from '../types';
+import { Product, Language, StoreConfig, Warehouse, Employee } from '../types';
 import { languages } from '../languages';
 import { parseDecimal, sanitizeDecimalInput } from '../utils/numberInput';
 import { printHtmlContent, exportStructuredPdf, PdfDocumentMeta, exportBarcodeStickersPdf, exportCsvFile } from '../utils/printService';

@@ -36,7 +36,10 @@ export const INITIAL_CONFIG: StoreConfig = {
   shortcutShowReceipt: 'F2',
   shortcutSellNoReceipt: 'Enter',
   darkMode: false,
-  themeColor: 'indigo'
+  themeColor: 'indigo',
+  enableBleThermalPrinter: false,
+  blePrinterPaperWidth: '80mm',
+  blePrinterAutoPrint: false
 };
 
 export const INITIAL_COMMERCIAL_DOCUMENTS: CommercialDocument[] = [];

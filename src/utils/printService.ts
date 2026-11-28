@@ -1018,7 +1018,7 @@ export function createPdfFromJpegPages(
  * Draws the structured document onto a target 2D context and returns the total logical height used.
  * Safe for multi-page A4 slicing without ever exceeding iOS WebKit's canvas memory limit!
  */
-function paintDocumentContentOnContext(
+export function paintDocumentContentOnContext(
   ctx: CanvasRenderingContext2D,
   meta: PdfDocumentMeta,
   logicalWidth: number,

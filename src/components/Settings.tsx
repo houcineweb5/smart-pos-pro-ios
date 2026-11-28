@@ -12,10 +12,12 @@ import {
   Palette, Building2, Coins, Keyboard, Check,
   Printer, FileText, Eye, CheckSquare, Square,
   Sparkles, Sliders, LayoutTemplate, MessageSquare,
-  Monitor, Smartphone, Tag, KeyRound, ShieldCheck, PhoneCall
+  Monitor, Smartphone, Tag, KeyRound, ShieldCheck, PhoneCall,
+  Bluetooth, BluetoothConnected, BluetoothOff, Loader2
 } from 'lucide-react';
 import LicenseManagerModal, { LicenseStatusData } from './LicenseManagerModal';
 import { A4_PRINT_THEMES } from '../utils/printService';
+import { BlePrinterService, BleDeviceInfo } from '../utils/blePrinterService';
 
 interface SettingsProps {
   config: StoreConfig;
@@ -87,6 +89,80 @@ export default function Settings({
 
   const removeLogo = () => {
     setFormConfig((prev) => ({ ...prev, logoUrl: '' }));
+  };
+
+  // BLE Portable Thermal Printer states & handlers (Milestone MHT-P29L)
+  const [bleDevice, setBleDevice] = useState<BleDeviceInfo | null>(() => BlePrinterService.getSavedPrinter());
+  const [isScanningBle, setIsScanningBle] = useState(false);
+  const [isTestingBle, setIsTestingBle] = useState(false);
+  const [bleMessage, setBleMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+
+  const handleScanAndPairBle = async () => {
+    setIsScanningBle(true);
+    setBleMessage(null);
+    try {
+      const dev = await BlePrinterService.scanAndConnect();
+      setBleDevice(dev);
+      const updated: StoreConfig = {
+        ...formConfig,
+        enableBleThermalPrinter: true,
+        blePrinterDeviceId: dev.id,
+        blePrinterDeviceName: dev.name,
+        blePrinterPaperWidth: formConfig.blePrinterPaperWidth || '80mm',
+      };
+      setFormConfig(updated);
+      onSaveConfig(updated);
+      setBleMessage({
+        text: lang === 'ar' ? `تم الاتصال بنجاح مع ${dev.name}!` : `Connecté avec succès à ${dev.name}!`,
+        type: 'success',
+      });
+    } catch (err: any) {
+      setBleMessage({
+        text: err?.message || (lang === 'ar' ? 'فشل الاتصال بالطابعة' : 'Échec de connexion Bluetooth'),
+        type: 'error',
+      });
+    } finally {
+      setIsScanningBle(false);
+    }
+  };
+
+  const handleDisconnectBle = async () => {
+    try {
+      await BlePrinterService.disconnect();
+      setBleDevice(null);
+      const updated: StoreConfig = {
+        ...formConfig,
+        blePrinterDeviceId: '',
+        blePrinterDeviceName: '',
+      };
+      setFormConfig(updated);
+      onSaveConfig(updated);
+      setBleMessage({
+        text: lang === 'ar' ? 'تم إلغاء اقتران الطابعة بنجاح' : 'Imprimante dissociée avec succès',
+        type: 'info',
+      });
+    } catch (err: any) {
+      setBleMessage({ text: err?.message || 'Error', type: 'error' });
+    }
+  };
+
+  const handleTestPrintBle = async () => {
+    setIsTestingBle(true);
+    setBleMessage(null);
+    try {
+      await BlePrinterService.printTestReceipt(formConfig.name || 'Smart POS Pro');
+      setBleMessage({
+        text: lang === 'ar' ? 'تمت طباعة الوصل التجريبي بنجاح عبر البلوتوث!' : 'Ticket test imprimé avec succès via Bluetooth!',
+        type: 'success',
+      });
+    } catch (err: any) {
+      setBleMessage({
+        text: err?.message || (lang === 'ar' ? 'فشلت الطباعة التجريبية. تأكد من تشغيل الطابعة والبلوتوث.' : 'Échec de l\'impression test. Vérifiez le Bluetooth.'),
+        type: 'error',
+      });
+    } finally {
+      setIsTestingBle(false);
+    }
   };
 
   // User hotkeys setup states
@@ -181,6 +257,50 @@ export default function Settings({
         </div>
       </div>
 
+      {/* Quick Navigation Jump Bar */}
+      <div className="flex flex-wrap items-center gap-2 bg-white p-3 rounded-2xl border border-slate-200/80 shadow-2xs">
+        <a
+          href="#section-store-info"
+          className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+        >
+          <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+          <span>{lang === 'ar' ? 'معلومات المتجر' : 'Store Info'}</span>
+        </a>
+        <a
+          href="#section-ble-printer"
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs ${
+            formConfig.enableBleThermalPrinter
+              ? 'bg-blue-600 text-white'
+              : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200'
+          }`}
+        >
+          <Bluetooth className="w-3.5 h-3.5" />
+          <span>{lang === 'ar' ? '📱 الطابعة الحرارية المحمولة (Milestone)' : '📱 Imprimante Portable (Milestone)'}</span>
+          <span className={`w-2 h-2 rounded-full ${formConfig.enableBleThermalPrinter ? 'bg-emerald-400' : 'bg-slate-300'}`}></span>
+        </a>
+        <a
+          href="#section-currency-tax"
+          className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+        >
+          <Coins className="w-3.5 h-3.5 text-amber-600" />
+          <span>{lang === 'ar' ? 'العملة والضرائب' : 'Currency & Tax'}</span>
+        </a>
+        <a
+          href="#section-theme-appearance"
+          className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+        >
+          <Palette className="w-3.5 h-3.5 text-purple-600" />
+          <span>{lang === 'ar' ? 'المظهر والألوان' : 'Theme & Colors'}</span>
+        </a>
+        <a
+          href="#section-print-customization"
+          className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+        >
+          <Printer className="w-3.5 h-3.5 text-emerald-600" />
+          <span>{lang === 'ar' ? 'تصميم الفواتير والطباعة' : 'Print Customization'}</span>
+        </a>
+      </div>
+
       {/* Floating Center Toast - perfectly centered at top of viewport so it's instantly visible without scrolling and doesn't distort the page layout */}
       {successMsg && (
         <div className="fixed top-8 inset-x-0 z-[200] flex justify-center pointer-events-none px-4 animate-fade-in">
@@ -203,7 +323,7 @@ export default function Settings({
       {/* Main Settings Form */}
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* Section 1: Store Profile & Identity */}
-        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden" id="section-store-info">
           <div className="px-6 py-4.5 border-b border-slate-100 flex items-center gap-3 bg-slate-50/50">
             <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
               <Building2 className="w-5 h-5" />
@@ -370,8 +490,231 @@ export default function Settings({
           </div>
         </div>
 
+        {/* Section: Portable Bluetooth Thermal Printer (Milestone MHT-P29L / ESC-POS) */}
+        <div className="bg-white rounded-3xl border-2 border-blue-200/80 shadow-md overflow-hidden" id="section-ble-printer">
+          <div className="px-6 py-4.5 border-b border-blue-100 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-blue-50/90 via-indigo-50/50 to-slate-50">
+            <div className="flex items-center gap-3">
+              <div className={`p-2.5 rounded-xl shadow-xs transition-colors ${formConfig.enableBleThermalPrinter ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                <Bluetooth className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                  <span>{lang === 'ar' ? 'الطابعة الحرارية المحمولة (Milestone / البلوتوث)' : 'Imprimante Bluetooth Portable (Milestone / ESC-POS)'}</span>
+                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                    formConfig.enableBleThermalPrinter ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {formConfig.enableBleThermalPrinter
+                      ? (lang === 'ar' ? 'مفعّلة 🟢' : 'Activée 🟢')
+                      : (lang === 'ar' ? 'معطّلة (افتراضي) ⚪' : 'Désactivée (Par défaut) ⚪')}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 font-medium mt-0.5">
+                  {lang === 'ar'
+                    ? 'خاصية للبيع المتنقل عبر الهاتف أو الحاسوب، يمكنك تعطيلها للزبائن الذين لا يحتاجون طابعة محمولة.'
+                    : 'Fonction de vente mobile par Bluetooth. Peut être désactivée pour les clients avec imprimante standard.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Toggle Switch */}
+            <div className="flex items-center gap-2">
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="sr-only peer"
+                  checked={Boolean(formConfig.enableBleThermalPrinter)}
+                  onChange={(e) => {
+                    const isChecked = e.target.checked;
+                    const updated = {
+                      ...formConfig,
+                      enableBleThermalPrinter: isChecked,
+                      blePrinterPaperWidth: formConfig.blePrinterPaperWidth || '80mm',
+                    };
+                    setFormConfig(updated);
+                    onSaveConfig(updated);
+                  }}
+                />
+                <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+              </label>
+              <span className="text-xs font-bold text-slate-700">
+                {formConfig.enableBleThermalPrinter ? (lang === 'ar' ? 'تشغيل' : 'Activé') : (lang === 'ar' ? 'تعطيل' : 'Désactivé')}
+              </span>
+            </div>
+          </div>
+
+          {/* Body Content */}
+          <div className="p-6">
+            {!formConfig.enableBleThermalPrinter ? (
+              <div className="bg-slate-50 border border-dashed border-slate-200 rounded-2xl p-4.5 text-center">
+                <BluetoothOff className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                <h4 className="text-sm font-bold text-slate-700">
+                  {lang === 'ar' ? 'ميزة الطابعة المحمولة معطلة حالياً' : 'Module imprimante portable désactivé'}
+                </h4>
+                <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
+                  {lang === 'ar'
+                    ? 'البرنامج يعمل بالنمط الافتراضي القياسي (طابعات USB، طابعات A4، وطباعة النظام العادية). في حال قمت ببيع البرنامج لزبون لا يحتاج طابعة محمولة، اترك هذا الخيار معطلاً.'
+                    : 'Le système utilise le mode standard (USB, A4, impressions système). Idéal pour les clients sans besoin d\'imprimante nomade.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {/* Status Card */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-2xl gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className={`p-2.5 rounded-xl ${bleDevice ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                      {bleDevice ? <BluetoothConnected className="w-5 h-5" /> : <Bluetooth className="w-5 h-5" />}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-slate-500">{lang === 'ar' ? 'حالة الطابعة:' : 'Statut:'}</span>
+                        {bleDevice ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-black bg-emerald-100 text-emerald-800">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                            {bleDevice.name || 'Milestone MHT-P29L'}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
+                            {lang === 'ar' ? 'غير مقترنة بعد' : 'Non appairée'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {bleDevice ? `ID: ${bleDevice.id}` : (lang === 'ar' ? 'قم بتشغيل الطابعة والضغط على زر الاقتران للربط الفوري' : 'Allumez l\'imprimante et lancez la recherche')}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {bleDevice ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleTestPrintBle}
+                          disabled={isTestingBle}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+                        >
+                          {isTestingBle ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
+                          <span>{lang === 'ar' ? 'طباعة تجريبية' : 'Test impression'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDisconnectBle}
+                          className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <BluetoothOff className="w-4 h-4" />
+                          <span>{lang === 'ar' ? 'إلغاء الربط' : 'Dissocier'}</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleScanAndPairBle}
+                        disabled={isScanningBle}
+                        className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black transition flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
+                      >
+                        {isScanningBle ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bluetooth className="w-4 h-4" />}
+                        <span>{lang === 'ar' ? 'بحث واقتران الطابعة (Pair)' : 'Rechercher et appairer'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Toast status message */}
+                {bleMessage && (
+                  <div className={`p-3 rounded-xl text-xs font-bold flex items-center gap-2 ${
+                    bleMessage.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : bleMessage.type === 'error'
+                      ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                      : 'bg-blue-50 text-blue-800 border border-blue-200'
+                  }`}>
+                    <span>{bleMessage.text}</span>
+                  </div>
+                )}
+
+                {/* Configuration Options */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      {lang === 'ar' ? 'عرض الورق الحراري:' : 'Largeur du papier:'}
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = { ...formConfig, blePrinterPaperWidth: '80mm' as const };
+                          setFormConfig(updated);
+                          onSaveConfig(updated);
+                        }}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                          (formConfig.blePrinterPaperWidth || '80mm') === '80mm'
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        80mm (Milestone MHT-P29L)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = { ...formConfig, blePrinterPaperWidth: '58mm' as const };
+                          setFormConfig(updated);
+                          onSaveConfig(updated);
+                        }}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                          formConfig.blePrinterPaperWidth === '58mm'
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        58mm (قياس صغير)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      {lang === 'ar' ? 'السلوك عند إتمام البيع:' : 'Comportement après vente:'}
+                    </label>
+                    <label className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-100/60 transition">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(formConfig.blePrinterAutoPrint)}
+                        onChange={(e) => {
+                          const updated = { ...formConfig, blePrinterAutoPrint: e.target.checked };
+                          setFormConfig(updated);
+                          onSaveConfig(updated);
+                        }}
+                        className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
+                      />
+                      <span className="text-xs font-bold text-slate-700">
+                        {lang === 'ar' ? 'طباعة مباشرة وتلقائية فور تأكيد البيع بدون سؤال' : 'Impression directe automatique sans confirmation'}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Compatibility Badges */}
+                <div className="bg-slate-50/80 p-3 rounded-xl border border-slate-200/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{lang === 'ar' ? 'الأنظمة المدعومة مباشرة بدون برامج وسيطة:' : 'Plateformes supportées en direct:'}</span>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-[10px]">
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 font-bold">🍏 iPhone (iOS)</span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 font-bold">🤖 Android</span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 font-bold">💻 Windows</span>
+                    <span className="bg-white px-2 py-0.5 rounded border border-slate-200 font-bold">🍎 macOS</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Section 2: Currency & Tax Settings */}
-        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden" id="section-currency-tax">
           <div className="px-6 py-4.5 border-b border-slate-100 flex items-center gap-3 bg-slate-50/50">
             <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
               <Coins className="w-5 h-5" />

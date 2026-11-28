@@ -105,6 +105,10 @@
 	<string>يحتاج التطبيق إلى مكتبة الصور لإضافة صور المنتجات وشعار المتجر</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>يحتاج التطبيق إلى الشبكة المحلية للمزامنة مع الحاسوب وقارئ الباركود اللاسلكي</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>يحتاج التطبيق للبلوتوث للاتصال بطابعة الفواتير والإيصالات المحمولة</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>يحتاج التطبيق للبلوتوث للاتصال بطابعة الفواتير والإيصالات المحمولة</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

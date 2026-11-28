@@ -175,6 +175,12 @@ export interface StoreConfig {
   receiptReturnPolicy?: string;
   invoiceNotesDefault?: string;
   isConfigured?: boolean;
+  // Portable Thermal Bluetooth Printer (Milestone MHT-P29L etc.) - Disabled by default
+  enableBleThermalPrinter?: boolean;
+  blePrinterDeviceId?: string;
+  blePrinterDeviceName?: string;
+  blePrinterPaperWidth?: '58mm' | '80mm';
+  blePrinterAutoPrint?: boolean;
 }
 
 export interface DashboardStats {
