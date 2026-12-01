@@ -11,7 +11,7 @@ import {
   Search, ShoppingCart, Trash2, Plus, Minus, User, PlusCircle, CreditCard, Wallet, 
   AlertCircle, Sparkles, Printer, X, Edit2, Check, RotateCcw, ScanBarcode, CheckCircle2, Volume2, Lock,
   Eye, Package, Layers, ChevronDown, Camera, FileDown, ArrowRight, MessageCircle, Monitor, SlidersHorizontal, Share2,
-  Bluetooth
+  Bluetooth, Loader2
 } from 'lucide-react';
 import CashRegisterModal from './CashRegisterModal';
 import CameraBarcodeModal from './CameraBarcodeModal';
@@ -110,6 +110,8 @@ export default function POS({ products, customers, config, onAddTransaction, onR
   const [lastCheckedInvoice, setLastCheckedInvoice] = useState<Invoice | null>(null);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [isPreviewDraft, setIsPreviewDraft] = useState(false);
+  const [isPrintingBle, setIsPrintingBle] = useState(false);
+  const [bleStatusNotice, setBleStatusNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Direct checkout toast alert message state
   const [showDirectToast, setShowDirectToast] = useState<{ visible: boolean; invoiceNumber: string; total: number }>({
@@ -676,6 +678,38 @@ export default function POS({ products, customers, config, onAddTransaction, onR
     };
   };
 
+  const handleBlePrintPos = async (inv: Invoice, autoPairIfMissing = true) => {
+    if (!inv || isPrintingBle) return;
+    setIsPrintingBle(true);
+    setBleStatusNotice(null);
+    try {
+      let savedPrinter = BlePrinterService.getSavedPrinter();
+      if (!savedPrinter) {
+        if (!autoPairIfMissing) {
+          setBleStatusNotice({
+            text: lang === 'ar' ? 'يرجى الضغط على زر (بلوتوث) لاختيار الطابعة وربطها بهذا الجهاز' : 'Appuyez sur BLE pour associer l\'imprimante à cet appareil',
+            type: 'error'
+          });
+          return;
+        }
+        savedPrinter = await BlePrinterService.scanAndConnect();
+      }
+      const pdfMeta = buildPosReceiptPdfMeta(inv);
+      await BlePrinterService.printStructuredMeta(pdfMeta, config.blePrinterPaperWidth || '80mm');
+      const okMsg = lang === 'ar' ? `✓ تمت الطباعة بالبلوتوث على ${savedPrinter.name}` : `✓ Imprimé via Bluetooth sur ${savedPrinter.name}`;
+      setBleStatusNotice({ text: okMsg, type: 'success' });
+      showScanNotice(okMsg, 'success');
+      setTimeout(() => setBleStatusNotice(null), 3500);
+    } catch (bleErr: any) {
+      const errMsg = bleErr?.message || (lang === 'ar' ? 'تعذر الاتصال بطابعة البلوتوث' : 'Erreur Bluetooth');
+      setBleStatusNotice({ text: errMsg, type: 'error' });
+      showScanNotice(errMsg, 'error');
+      setTimeout(() => setBleStatusNotice(null), 5000);
+    } finally {
+      setIsPrintingBle(false);
+    }
+  };
+
   const printThermalReceiptWindow = async (invoiceNumber: string, invOverride?: Invoice) => {
     const activeInv = invOverride || lastCheckedInvoice;
     if (!activeInv) return;
@@ -684,21 +718,17 @@ export default function POS({ products, customers, config, onAddTransaction, onR
     if (config.enableBleThermalPrinter) {
       const savedPrinter = BlePrinterService.getSavedPrinter();
       if (savedPrinter) {
-        try {
-          const pdfMeta = buildPosReceiptPdfMeta(activeInv);
-          await BlePrinterService.printStructuredMeta(pdfMeta, config.blePrinterPaperWidth || '80mm');
-          showScanNotice(
-            lang === 'ar' ? `تمت الطباعة بنجاح على ${savedPrinter.name}` : `Imprimé avec succès sur ${savedPrinter.name}`,
-            'success'
-          );
-          return;
-        } catch (bleErr: any) {
-          console.warn('Direct Bluetooth print error, falling back to standard print dialog:', bleErr);
-          showScanNotice(
-            lang === 'ar' ? 'تعذر الاتصال بالبلوتوث، جاري فتح الطباعة العادية...' : 'Erreur Bluetooth, ouverture de l\'impression système...',
-            'error'
-          );
-        }
+        await handleBlePrintPos(activeInv, false);
+        return;
+      }
+      // On mobile (iPhone / Android), if BLE is enabled but this phone hasn't paired yet,
+      // don't hijack the modal with the OS PDF share sheet — let the user tap BLE or Print inside the modal.
+      if (BlePrinterService.isSupported()) {
+        setBleStatusNotice({
+          text: lang === 'ar' ? 'اضغط على زر (بلوتوث) أعلاه لاختيار الطابعة وربطها بهذا الهاتف' : 'Appuyez sur BLE pour associer votre imprimante',
+          type: 'error'
+        });
+        return;
       }
     }
 
@@ -2261,24 +2291,15 @@ export default function POS({ products, customers, config, onAddTransaction, onR
                   <FileDown className="w-3.5 h-3.5" />
                   <span>PDF</span>
                 </button>
-                {config.enableBleThermalPrinter && (
+                {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
                   <button
                     type="button"
-                    onClick={async () => {
-                      if (lastCheckedInvoice) {
-                        try {
-                          const pdfMeta = buildPosReceiptPdfMeta(lastCheckedInvoice);
-                          await BlePrinterService.printStructuredMeta(pdfMeta, config.blePrinterPaperWidth || '80mm');
-                          showScanNotice(lang === 'ar' ? 'تمت الطباعة بالبلوتوث بنجاح!' : 'Imprimé par Bluetooth!', 'success');
-                        } catch (e: any) {
-                          alert(e?.message || (lang === 'ar' ? 'فشل الاتصال بالطابعة' : 'Erreur Bluetooth'));
-                        }
-                      }
-                    }}
-                    className="flex items-center gap-1 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-lg transition shrink-0 cursor-pointer shadow-xs"
+                    disabled={isPrintingBle}
+                    onClick={() => lastCheckedInvoice && handleBlePrintPos(lastCheckedInvoice, true)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-lg transition shrink-0 cursor-pointer shadow-xs disabled:opacity-50"
                     title={lang === 'ar' ? 'طباعة مباشرة عبر طابعة البلوتوث المحمولة' : 'Imprimer via Bluetooth'}
                   >
-                    <Bluetooth className="w-3.5 h-3.5" />
+                    {isPrintingBle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bluetooth className="w-3.5 h-3.5" />}
                     <span>{lang === 'ar' ? 'بلوتوث' : 'BLE'}</span>
                   </button>
                 )}
@@ -2299,6 +2320,16 @@ export default function POS({ products, customers, config, onAddTransaction, onR
                 </button>
               </div>
             </div>
+
+            {bleStatusNotice && (
+              <div className={`px-3 py-2 text-xs font-bold text-center shrink-0 ${
+                bleStatusNotice.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-800 border-b border-emerald-200'
+                  : 'bg-rose-50 text-rose-800 border-b border-rose-200'
+              }`}>
+                {bleStatusNotice.text}
+              </div>
+            )}
 
             {/* Simulated Thermal A80 Print Viewport */}
             <div className="flex-1 overflow-y-auto p-4 bg-slate-100 flex justify-center">

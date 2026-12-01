@@ -150,7 +150,10 @@ export default function Settings({
     setIsTestingBle(true);
     setBleMessage(null);
     try {
-      await BlePrinterService.printTestReceipt(formConfig.name || 'Smart POS Pro');
+      await BlePrinterService.printTestReceipt(
+        formConfig.name || 'Smart POS Pro',
+        formConfig.blePrinterPaperWidth || '80mm'
+      );
       setBleMessage({
         text: lang === 'ar' ? 'تمت طباعة الوصل التجريبي بنجاح عبر البلوتوث!' : 'Ticket test imprimé avec succès via Bluetooth!',
         type: 'success',

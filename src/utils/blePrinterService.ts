@@ -1,12 +1,20 @@
-import { BleClient, numbersToDataView } from '@capacitor-community/bluetooth-le';
-import { PdfDocumentMeta, paintDocumentContentOnContext, loadLogoImage } from './printService';
+import { BleClient, ConnectionPriority, numbersToDataView } from '@capacitor-community/bluetooth-le';
+import {
+  PdfDocumentMeta,
+  loadLogoImage,
+  drawCode39BarcodeOnCanvas,
+  formatCustomerDisplayName,
+} from './printService';
 
-// Known BLE Service and Characteristic UUIDs for Milestone MHT printers (and standard POS BLE printers)
+// Known BLE Service and Characteristic UUIDs for Milestone MHT printers and standard POS BLE printers
 export const KNOWN_BLE_SERVICES = [
   '0000ffe0-0000-1000-8000-00805f9b34fb', // Milestone / Standard Serial BLE
   '49535343-fe7d-4ae5-8fa9-9fafd205e455', // ISSC Microchip BLE (Milestone MHT-P29L alternate)
   '000018f0-0000-1000-8000-00805f9b34fb', // Standard POS Receipt Service
   'e7810a71-73ae-499d-8c15-faa9aef0c3f2', // Alternate POS BLE
+  '0000ff00-0000-1000-8000-00805f9b34fb', // Generic Thermal Printer BLE
+  '0000ae30-0000-1000-8000-00805f9b34fb', // Portable BLE Printer
+  '0000fee7-0000-1000-8000-00805f9b34fb', // WeChat/Printer Serial BLE
 ];
 
 export const KNOWN_BLE_WRITE_CHARACTERISTICS = [
@@ -15,13 +23,39 @@ export const KNOWN_BLE_WRITE_CHARACTERISTICS = [
   '49535343-1e4d-4bd9-ba61-23c647249616',
   '00002af1-0000-1000-8000-00805f9b34fb',
   'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
+  '0000ff02-0000-1000-8000-00805f9b34fb',
+  '0000ae01-0000-1000-8000-00805f9b34fb',
 ];
+
+const IGNORED_STANDARD_SERVICES = new Set(['1800', '1801', '180a', '180f']);
 
 export interface BleDeviceInfo {
   id: string;
   name: string;
   serviceUuid?: string;
   characteristicUuid?: string;
+  canWriteWithoutResponse?: boolean;
+  canWrite?: boolean;
+}
+
+function isCapacitorNativePlatform(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    typeof (window as any).Capacitor !== 'undefined' &&
+    Boolean((window as any).Capacitor?.isNativePlatform?.() ?? (window as any).Capacitor?.isNative)
+  );
+}
+
+function normalizeUuidShort(uuid: string): string {
+  const lower = (uuid || '').toLowerCase();
+  const m = lower.match(/^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/);
+  return m ? m[1] : lower;
+}
+
+function matchesUuid(a: string, b: string): boolean {
+  const la = (a || '').toLowerCase();
+  const lb = (b || '').toLowerCase();
+  return la === lb || normalizeUuidShort(la) === normalizeUuidShort(lb);
 }
 
 export class BlePrinterService {
@@ -29,39 +63,115 @@ export class BlePrinterService {
   private static webBluetoothServer: any = null;
   private static webCharacteristic: any = null;
   private static isInitialized = false;
+  private static connectedNativeDeviceId: string | null = null;
 
   /**
    * Checks whether the current platform supports BLE:
    * - iOS / Android native (via Capacitor BLE)
-   * - Windows / Mac (via Web Bluetooth in Chrome / Edge)
+   * - Windows / Mac / Android Chrome (via Web Bluetooth)
    */
   public static isSupported(): boolean {
     if (typeof window === 'undefined') return false;
-    const isCapacitorNative =
-      typeof (window as any).Capacitor !== 'undefined' &&
-      Boolean((window as any).Capacitor?.isNativePlatform?.() ?? (window as any).Capacitor?.isNative);
-    if (isCapacitorNative) return true;
+    if (isCapacitorNativePlatform()) return true;
     return typeof (navigator as any).bluetooth !== 'undefined';
   }
 
   /**
    * Initializes Capacitor BLE client if running on native mobile.
+   * Passes androidNeverForLocation: true so Android 12+ does not fail on ACCESS_FINE_LOCATION (maxSdkVersion=30).
    */
   private static async ensureInitialized(): Promise<void> {
-    if (this.isInitialized) return;
-    const isCapacitorNative =
-      typeof (window as any).Capacitor !== 'undefined' &&
-      Boolean((window as any).Capacitor?.isNativePlatform?.() ?? (window as any).Capacitor?.isNative);
-    if (isCapacitorNative) {
-      try {
-        await BleClient.initialize();
-        this.isInitialized = true;
-      } catch (e) {
-        console.warn('Capacitor BleClient initialize warning:', e);
-      }
-    } else {
+    if (!isCapacitorNativePlatform()) {
       this.isInitialized = true;
+      return;
     }
+
+    if (!this.isInitialized) {
+      try {
+        await BleClient.initialize({ androidNeverForLocation: true });
+        this.isInitialized = true;
+      } catch (e: any) {
+        const msg = e?.message || '';
+        if (msg.toLowerCase().includes('permission')) {
+          throw new Error('يرجى السماح بصلاحية البلوتوث للتطبيق من إعدادات الهاتف ثم إعادة المحاولة.');
+        }
+        throw new Error(msg || 'تعذر تهيئة البلوتوث على الجهاز.');
+      }
+    }
+
+    // Verify Bluetooth adapter is turned ON
+    try {
+      const enabled = await BleClient.isEnabled();
+      if (!enabled) {
+        const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+        if (isAndroid) {
+          try {
+            await BleClient.requestEnable();
+          } catch {
+            throw new Error('البلوتوث مغلق. يرجى تشغيل البلوتوث في الهاتف والمحاولة مجدداً.');
+          }
+        } else {
+          throw new Error('البلوتوث مغلق. يرجى تشغيل البلوتوث من مركز التحكم أو الإعدادات.');
+        }
+      }
+    } catch (err: any) {
+      if (err?.message?.includes('البلوتوث')) throw err;
+    }
+  }
+
+  private static selectBestServiceAndCharacteristic(services: any[]): {
+    serviceUuid: string;
+    characteristicUuid: string;
+    canWriteWithoutResponse: boolean;
+    canWrite: boolean;
+  } {
+    // 1. Prefer known printer services & characteristics
+    for (const s of services || []) {
+      if (KNOWN_BLE_SERVICES.some((k) => matchesUuid(k, s.uuid))) {
+        const chars = s.characteristics || [];
+        const knownChar = chars.find(
+          (c: any) =>
+            KNOWN_BLE_WRITE_CHARACTERISTICS.some((k) => matchesUuid(k, c.uuid)) &&
+            (c.properties?.writeWithoutResponse || c.properties?.write)
+        );
+        const anyWritable =
+          knownChar ||
+          chars.find((c: any) => c.properties?.writeWithoutResponse || c.properties?.write);
+        if (anyWritable) {
+          return {
+            serviceUuid: s.uuid,
+            characteristicUuid: anyWritable.uuid,
+            canWriteWithoutResponse: Boolean(anyWritable.properties?.writeWithoutResponse),
+            canWrite: Boolean(anyWritable.properties?.write),
+          };
+        }
+      }
+    }
+
+    // 2. Fallback: scan all non-standard services for any writable characteristic
+    for (const s of services || []) {
+      const short = normalizeUuidShort(s.uuid);
+      if (IGNORED_STANDARD_SERVICES.has(short)) continue;
+      const chars = s.characteristics || [];
+      const writable =
+        chars.find((c: any) => c.properties?.writeWithoutResponse) ||
+        chars.find((c: any) => c.properties?.write);
+      if (writable) {
+        return {
+          serviceUuid: s.uuid,
+          characteristicUuid: writable.uuid,
+          canWriteWithoutResponse: Boolean(writable.properties?.writeWithoutResponse),
+          canWrite: Boolean(writable.properties?.write),
+        };
+      }
+    }
+
+    return {
+      serviceUuid: KNOWN_BLE_SERVICES[0],
+      characteristicUuid: KNOWN_BLE_WRITE_CHARACTERISTICS[0],
+      canWriteWithoutResponse: true,
+      canWrite: true,
+    };
   }
 
   /**
@@ -71,60 +181,36 @@ export class BlePrinterService {
   public static async scanAndConnect(): Promise<BleDeviceInfo> {
     await this.ensureInitialized();
 
-    const isCapacitorNative =
-      typeof (window as any).Capacitor !== 'undefined' &&
-      Boolean((window as any).Capacitor?.isNativePlatform?.() ?? (window as any).Capacitor?.isNative);
-
-    if (isCapacitorNative) {
-      // 1. Mobile Native (iOS / Android) via Capacitor BLE
+    if (isCapacitorNativePlatform()) {
       try {
         const device = await BleClient.requestDevice({
           optionalServices: KNOWN_BLE_SERVICES,
+          displayMode: 'list',
         });
 
         if (!device || !device.deviceId) {
-          throw new Error('لم يتم اختيار أي جهاز');
+          throw new Error('لم يتم اختيار أي طابعة');
         }
 
-        await BleClient.connect(device.deviceId, () => {
-          console.log('Bluetooth Printer disconnected');
-          this.cachedDevice = null;
-        });
+        await BleClient.connect(
+          device.deviceId,
+          () => {
+            this.connectedNativeDeviceId = null;
+          },
+          { skipDescriptorDiscovery: true }
+        );
+        this.connectedNativeDeviceId = device.deviceId;
 
-        // Discover services
         const services = await BleClient.getServices(device.deviceId);
-        let foundService: string | undefined;
-        let foundChar: string | undefined;
-
-        for (const s of services) {
-          const sUuid = s.uuid.toLowerCase();
-          const matchService = KNOWN_BLE_SERVICES.find((k) => k.toLowerCase() === sUuid);
-          if (matchService) {
-            foundService = s.uuid;
-            for (const c of s.characteristics) {
-              const cUuid = c.uuid.toLowerCase();
-              if (
-                KNOWN_BLE_WRITE_CHARACTERISTICS.some((k) => k.toLowerCase() === cUuid) ||
-                c.properties.write ||
-                c.properties.writeWithoutResponse
-              ) {
-                foundChar = c.uuid;
-                break;
-              }
-            }
-            if (foundChar) break;
-          }
-        }
-
-        // Fallback default
-        if (!foundService) foundService = KNOWN_BLE_SERVICES[0];
-        if (!foundChar) foundChar = KNOWN_BLE_WRITE_CHARACTERISTICS[0];
+        const resolved = this.selectBestServiceAndCharacteristic(services);
 
         const info: BleDeviceInfo = {
           id: device.deviceId,
-          name: device.name || 'Milestone MHT-P29L',
-          serviceUuid: foundService,
-          characteristicUuid: foundChar,
+          name: device.name || 'Bluetooth Thermal Printer',
+          serviceUuid: resolved.serviceUuid,
+          characteristicUuid: resolved.characteristicUuid,
+          canWriteWithoutResponse: resolved.canWriteWithoutResponse,
+          canWrite: resolved.canWrite,
         };
 
         this.cachedDevice = info;
@@ -134,7 +220,6 @@ export class BlePrinterService {
         throw new Error(err?.message || 'فشل الاتصال بالطابعة عبر البلوتوث');
       }
     } else {
-      // 2. Desktop Web (Windows / Mac) via Web Bluetooth API
       if (typeof (navigator as any).bluetooth === 'undefined') {
         throw new Error('متصفحك لا يدعم تقنية Web Bluetooth. يرجى استخدام Google Chrome أو Microsoft Edge.');
       }
@@ -164,14 +249,13 @@ export class BlePrinterService {
               for (const cUuid of KNOWN_BLE_WRITE_CHARACTERISTICS) {
                 try {
                   const char = await service.getCharacteristic(cUuid);
-                  if (char) {
+                  if (char && (char.properties.write || char.properties.writeWithoutResponse)) {
                     foundChar = char;
                     break;
                   }
                 } catch {}
               }
               if (!foundChar) {
-                // Try to get any write characteristic
                 const chars = await service.getCharacteristics();
                 foundChar = chars.find(
                   (c: any) => c.properties.write || c.properties.writeWithoutResponse
@@ -186,9 +270,11 @@ export class BlePrinterService {
 
         const info: BleDeviceInfo = {
           id: device.id,
-          name: device.name || 'Milestone MHT-P29L',
+          name: device.name || 'Bluetooth Thermal Printer',
           serviceUuid: foundServiceUuid,
           characteristicUuid: foundChar?.uuid || KNOWN_BLE_WRITE_CHARACTERISTICS[0],
+          canWriteWithoutResponse: Boolean(foundChar?.properties?.writeWithoutResponse ?? true),
+          canWrite: Boolean(foundChar?.properties?.write ?? true),
         };
 
         this.cachedDevice = info;
@@ -219,14 +305,11 @@ export class BlePrinterService {
    * Disconnects and unpairs the portable printer.
    */
   public static async disconnect(): Promise<void> {
-    const isCapacitorNative =
-      typeof (window as any).Capacitor !== 'undefined' &&
-      Boolean((window as any).Capacitor?.isNativePlatform?.() ?? (window as any).Capacitor?.isNative);
-
-    if (isCapacitorNative && this.cachedDevice?.id) {
+    if (isCapacitorNativePlatform() && this.cachedDevice?.id) {
       try {
         await BleClient.disconnect(this.cachedDevice.id);
       } catch {}
+      this.connectedNativeDeviceId = null;
     } else if (this.webBluetoothServer) {
       try {
         this.webBluetoothServer.disconnect();
@@ -240,47 +323,162 @@ export class BlePrinterService {
   }
 
   /**
-   * Sends raw ESC/POS byte data in small safe chunks (100 bytes)
-   * to avoid buffer overflow on portable thermal printers.
+   * Ensures a saved native iOS/Android printer is discovered in the current CoreBluetooth/GATT session,
+   * connected, has its services resolved, and returns negotiated MTU chunk size.
    */
-  public static async sendRawEscPos(bytes: Uint8Array): Promise<void> {
-    await this.ensureInitialized();
-    const info = this.getSavedPrinter();
-    if (!info) {
-      throw new Error('لم يتم ربط أي طابعة بلوتوث بعد. يرجى ربطها من شاشة الإعدادات.');
+  private static async ensureNativeConnected(info: BleDeviceInfo): Promise<{
+    deviceInfo: BleDeviceInfo;
+    chunkSize: number;
+  }> {
+    // 1. On iOS CoreBluetooth, retrievePeripherals must be called after app restart before connect()
+    try {
+      const known = await BleClient.getDevices([info.id]);
+      if (!known || known.length === 0) {
+        // Quick background scan to let iOS/Android discover the peripheral if not cached
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (!settled) {
+              settled = true;
+              BleClient.stopLEScan().catch(() => {});
+              resolve();
+            }
+          };
+          const timer = setTimeout(finish, 3000);
+          BleClient.requestLEScan({ optionalServices: KNOWN_BLE_SERVICES }, (res) => {
+            if (res?.device?.deviceId === info.id) {
+              clearTimeout(timer);
+              finish();
+            }
+          }).catch(() => {
+            clearTimeout(timer);
+            finish();
+          });
+        });
+      }
+    } catch {}
+
+    // 2. Connect (skip descriptor discovery for speed & reliability)
+    try {
+      await BleClient.connect(
+        info.id,
+        () => {
+          this.connectedNativeDeviceId = null;
+        },
+        { skipDescriptorDiscovery: true, timeout: 10000 }
+      );
+      this.connectedNativeDeviceId = info.id;
+    } catch (connErr: any) {
+      const msg = (connErr?.message || '').toLowerCase();
+      if (!msg.includes('already connected')) {
+        this.connectedNativeDeviceId = null;
+        throw new Error(
+          'تعذر الاتصال بطابعة البلوتوث. تأكد من تشغيل الطابعة وقربها من الهاتف أو أعد اقترانها.'
+        );
+      }
+      this.connectedNativeDeviceId = info.id;
     }
 
-    const isCapacitorNative =
-      typeof (window as any).Capacitor !== 'undefined' &&
-      Boolean((window as any).Capacitor?.isNativePlatform?.() ?? (window as any).Capacitor?.isNative);
+    // 3. Discover services & characteristics for this session (required on iOS after reconnect)
+    let activeInfo = { ...info };
+    try {
+      const services = await BleClient.getServices(info.id);
+      if (services && services.length > 0) {
+        const resolved = this.selectBestServiceAndCharacteristic(services);
+        activeInfo = {
+          ...activeInfo,
+          serviceUuid: resolved.serviceUuid,
+          characteristicUuid: resolved.characteristicUuid,
+          canWriteWithoutResponse: resolved.canWriteWithoutResponse,
+          canWrite: resolved.canWrite,
+        };
+        this.cachedDevice = activeInfo;
+        localStorage.setItem('smartpos_ble_printer_info', JSON.stringify(activeInfo));
+      }
+    } catch {}
 
-    const sUuid = info.serviceUuid || KNOWN_BLE_SERVICES[0];
-    const cUuid = info.characteristicUuid || KNOWN_BLE_WRITE_CHARACTERISTICS[0];
-    const CHUNK_SIZE = 100;
+    // 4. Boost Android connection priority & read negotiated MTU
+    const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+    if (isAndroid) {
+      await BleClient.requestConnectionPriority(info.id, ConnectionPriority.CONNECTION_PRIORITY_HIGH).catch(
+        () => {}
+      );
+    }
 
-    if (isCapacitorNative) {
-      // Connect if not already connected
+    let mtu = 23;
+    try {
+      mtu = await BleClient.getMtu(info.id);
+    } catch {}
+    // Safe BLE payload per packet = MTU - 3 (min 20 bytes, capped at 180 bytes for thermal stability)
+    const chunkSize = mtu > 23 ? Math.min(180, Math.max(20, mtu - 3)) : 20;
+
+    return { deviceInfo: activeInfo, chunkSize };
+  }
+
+  /**
+   * Writes a sequence of ESC/POS command buffers with flow control so the printer buffer never overflows.
+   */
+  private static async sendEscPosPackets(packets: Uint8Array[]): Promise<void> {
+    await this.ensureInitialized();
+    const saved = this.getSavedPrinter();
+    if (!saved) {
+      throw new Error('لم يتم ربط أي طابعة بلوتوث بعد. يرجى اختيار الطابعة للربط.');
+    }
+
+    if (isCapacitorNativePlatform()) {
+      const { deviceInfo, chunkSize } = await this.ensureNativeConnected(saved);
+      const sUuid = deviceInfo.serviceUuid || KNOWN_BLE_SERVICES[0];
+      const cUuid = deviceInfo.characteristicUuid || KNOWN_BLE_WRITE_CHARACTERISTICS[0];
+      const preferNoResp = deviceInfo.canWriteWithoutResponse !== false;
+      const canWriteAck = deviceInfo.canWrite !== false;
+
       try {
-        await BleClient.connect(info.id);
-      } catch {}
+        for (let pIdx = 0; pIdx < packets.length; pIdx++) {
+          const pkt = packets[pIdx];
+          for (let i = 0; i < pkt.length; i += chunkSize) {
+            const chunk = pkt.slice(i, i + chunkSize);
+            const dataView = numbersToDataView(Array.from(chunk));
+            const isLastChunkOfPacket = i + chunkSize >= pkt.length;
 
-      for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-        const chunk = bytes.slice(i, i + CHUNK_SIZE);
-        const dataView = numbersToDataView(Array.from(chunk));
-        try {
-          await BleClient.writeWithoutResponse(info.id, sUuid, cUuid, dataView);
-        } catch {
-          await BleClient.write(info.id, sUuid, cUuid, dataView);
+            // Use ACK write on the final chunk of each band (if supported) to keep printer in sync
+            if (isLastChunkOfPacket && canWriteAck) {
+              try {
+                await BleClient.write(deviceInfo.id, sUuid, cUuid, dataView);
+              } catch {
+                await BleClient.writeWithoutResponse(deviceInfo.id, sUuid, cUuid, dataView);
+              }
+            } else if (preferNoResp) {
+              try {
+                await BleClient.writeWithoutResponse(deviceInfo.id, sUuid, cUuid, dataView);
+              } catch {
+                await BleClient.write(deviceInfo.id, sUuid, cUuid, dataView);
+              }
+            } else {
+              await BleClient.write(deviceInfo.id, sUuid, cUuid, dataView);
+            }
+
+            if (!isLastChunkOfPacket) {
+              await new Promise((r) => setTimeout(r, chunkSize <= 24 ? 10 : 14));
+            }
+          }
+
+          // Give the thermal print head a brief breath between bands
+          if (pIdx < packets.length - 1) {
+            await new Promise((r) => setTimeout(r, 45));
+          }
         }
-        // Small delay between chunks to let portable printer print head catch up
-        if (i + CHUNK_SIZE < bytes.length) {
-          await new Promise((r) => setTimeout(r, 20));
+      } finally {
+        const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+        if (isAndroid) {
+          BleClient.requestConnectionPriority(
+            deviceInfo.id,
+            ConnectionPriority.CONNECTION_PRIORITY_BALANCED
+          ).catch(() => {});
         }
       }
     } else {
-      // Desktop Web Bluetooth
+      // Desktop / Chrome Web Bluetooth
       if (!this.webCharacteristic || !this.webBluetoothServer?.connected) {
-        // Re-connect
         const navBt = (navigator as any).bluetooth;
         if (!navBt) throw new Error('Web Bluetooth غير مدعوم');
         const device = await navBt.requestDevice({
@@ -289,152 +487,576 @@ export class BlePrinterService {
         });
         const server = await device.gatt.connect();
         this.webBluetoothServer = server;
+        const sUuid = saved.serviceUuid || KNOWN_BLE_SERVICES[0];
+        const cUuid = saved.characteristicUuid || KNOWN_BLE_WRITE_CHARACTERISTICS[0];
         const service = await server.getPrimaryService(sUuid);
         this.webCharacteristic = await service.getCharacteristic(cUuid);
       }
 
-      for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-        const chunk = bytes.slice(i, i + CHUNK_SIZE);
-        if (this.webCharacteristic.writeValueWithoutResponse) {
-          await this.webCharacteristic.writeValueWithoutResponse(chunk);
-        } else {
-          await this.webCharacteristic.writeValue(chunk);
+      const webChunkSize = 100;
+      for (let pIdx = 0; pIdx < packets.length; pIdx++) {
+        const pkt = packets[pIdx];
+        for (let i = 0; i < pkt.length; i += webChunkSize) {
+          const chunk = pkt.slice(i, i + webChunkSize);
+          if (this.webCharacteristic.writeValueWithoutResponse) {
+            await this.webCharacteristic.writeValueWithoutResponse(chunk);
+          } else {
+            await this.webCharacteristic.writeValue(chunk);
+          }
+          if (i + webChunkSize < pkt.length) {
+            await new Promise((r) => setTimeout(r, 18));
+          }
         }
-        if (i + CHUNK_SIZE < bytes.length) {
-          await new Promise((r) => setTimeout(r, 20));
+        if (pIdx < packets.length - 1) {
+          await new Promise((r) => setTimeout(r, 45));
         }
       }
     }
   }
 
   /**
-   * Converts a structured PdfDocumentMeta (or POS receipt) into an ESC/POS 1-bit monochrome
-   * raster image. This guarantees:
-   * 1. 100% Arabic text shaping and RTL connection (no flipped/isolated characters).
-   * 2. Crisp logo, barcode, and total table.
-   * 3. Instant printing on 80mm (576 dots) or 58mm (384 dots).
+   * Sends raw ESC/POS byte data in safe MTU-sized chunks.
+   */
+  public static async sendRawEscPos(bytes: Uint8Array): Promise<void> {
+    await this.sendEscPosPackets([bytes]);
+  }
+
+  /**
+   * Renders a dedicated native 203-DPI (576 dots for 80mm, 384 dots for 58mm) high-contrast
+   * thermal receipt canvas with zero fractional scaling, crisp solid lines, wrapped product names,
+   * and sharp barcodes so Bluetooth thermal output is crystal-clear.
+   */
+  private static renderHighContrastThermalCanvas(
+    meta: PdfDocumentMeta,
+    paperWidth: '58mm' | '80mm',
+    logoImg: HTMLImageElement | null
+  ): HTMLCanvasElement {
+    const is58 = paperWidth === '58mm';
+    const targetDots = is58 ? 384 : 576;
+    const pad = is58 ? 10 : 18;
+    const contentWidth = targetDots - pad * 2;
+    const isRTL = meta.isRTL !== false;
+    const startX = isRTL ? targetDots - pad : pad;
+    const endX = isRTL ? pad : targetDots - pad;
+    const startAlign: CanvasTextAlign = isRTL ? 'right' : 'left';
+    const endAlign: CanvasTextAlign = isRTL ? 'left' : 'right';
+
+    const fontText = `'Tajawal', 'Cairo', 'Tahoma', 'Arial', sans-serif`;
+    const fontNum = `'Tahoma', 'Arial', sans-serif`;
+
+    // Typography tuned directly for 203 DPI dots (no blurry fractional upscaling!)
+    const szStore = is58 ? 24 : 30;
+    const szMeta = is58 ? 15 : 19;
+    const szSmall = is58 ? 14 : 17;
+    const szItem = is58 ? 15 : 19;
+    const szTotal = is58 ? 20 : 25;
+
+    const wrapLines = (
+      ctx: CanvasRenderingContext2D,
+      text: string,
+      maxW: number,
+      fontSpec: string
+    ): string[] => {
+      const str = String(text ?? '').trim();
+      if (!str) return [''];
+      ctx.save();
+      ctx.font = fontSpec;
+      const words = str.split(/\s+/);
+      const lines: string[] = [];
+      let current = '';
+
+      for (const word of words) {
+        const candidate = current ? `${current} ${word}` : word;
+        if (ctx.measureText(candidate).width <= maxW) {
+          current = candidate;
+        } else {
+          if (current) lines.push(current);
+          // Handle single overly long word
+          if (ctx.measureText(word).width > maxW) {
+            let chunk = '';
+            for (const ch of word) {
+              if (ctx.measureText(chunk + ch).width <= maxW) {
+                chunk += ch;
+              } else {
+                if (chunk) lines.push(chunk);
+                chunk = ch;
+              }
+            }
+            current = chunk;
+          } else {
+            current = word;
+          }
+        }
+      }
+      if (current) lines.push(current);
+      ctx.restore();
+      return lines.length > 0 ? lines : [''];
+    };
+
+    const paintReceipt = (ctx: CanvasRenderingContext2D): number => {
+      ctx.direction = isRTL ? 'rtl' : 'ltr';
+      let y = pad;
+
+      const drawText = (
+        text: string,
+        x: number,
+        yPos: number,
+        opts: {
+          size: number;
+          weight?: string;
+          align?: CanvasTextAlign;
+          maxWidth?: number;
+          isNumeric?: boolean;
+        }
+      ) => {
+        ctx.save();
+        ctx.font = `${opts.weight || '800'} ${opts.size}px ${opts.isNumeric ? fontNum : fontText}`;
+        ctx.fillStyle = '#000000';
+        ctx.textAlign = opts.align || startAlign;
+        ctx.textBaseline = 'top';
+        if (opts.maxWidth) {
+          ctx.fillText(String(text ?? ''), Math.round(x), Math.round(yPos), Math.round(opts.maxWidth));
+        } else {
+          ctx.fillText(String(text ?? ''), Math.round(x), Math.round(yPos));
+        }
+        ctx.restore();
+      };
+
+      const drawSolidRule = (yPos: number, thickness = 2) => {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(pad, Math.round(yPos), contentWidth, thickness);
+      };
+
+      // 1. Logo (centered, crisp high-contrast)
+      if (logoImg && meta.showLogo !== false) {
+        try {
+          const maxW = is58 ? 140 : 190;
+          const maxH = is58 ? 58 : 74;
+          let drawW = logoImg.naturalWidth || logoImg.width || maxW;
+          let drawH = logoImg.naturalHeight || logoImg.height || maxH;
+          const s = Math.min(maxW / drawW, maxH / drawH);
+          drawW = Math.round(drawW * s);
+          drawH = Math.round(drawH * s);
+          const logoX = Math.round((targetDots - drawW) / 2);
+          ctx.drawImage(logoImg, logoX, Math.round(y), drawW, drawH);
+          y += drawH + 10;
+        } catch {}
+      }
+
+      // 2. Store Header
+      const storeLines = wrapLines(
+        ctx,
+        meta.storeName || 'Smart POS',
+        contentWidth,
+        `900 ${szStore}px ${fontText}`
+      );
+      for (const line of storeLines) {
+        drawText(line, targetDots / 2, y, { size: szStore, weight: '900', align: 'center' });
+        y += szStore + 6;
+      }
+
+      if (meta.showAddress !== false && meta.storeAddress) {
+        const addrLines = wrapLines(ctx, meta.storeAddress, contentWidth, `700 ${szSmall}px ${fontText}`);
+        for (const line of addrLines) {
+          drawText(line, targetDots / 2, y, { size: szSmall, weight: '700', align: 'center' });
+          y += szSmall + 5;
+        }
+      }
+
+      if (meta.showPhone !== false && meta.storePhone) {
+        drawText(`${isRTL ? 'الهاتف:' : 'Tél:'} ${meta.storePhone}`, targetDots / 2, y, {
+          size: szSmall,
+          weight: '700',
+          align: 'center',
+          maxWidth: contentWidth,
+        });
+        y += szSmall + 6;
+      }
+
+      if (meta.showTaxNumber !== false && (meta.storeRegNumber || meta.storeTaxNumber)) {
+        const taxLine = [
+          meta.storeRegNumber ? `ICE: ${meta.storeRegNumber}` : '',
+          meta.storeTaxNumber ? `RC: ${meta.storeTaxNumber}` : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+        drawText(taxLine, targetDots / 2, y, {
+          size: szSmall - 1,
+          weight: '700',
+          align: 'center',
+          maxWidth: contentWidth,
+          isNumeric: true,
+        });
+        y += szSmall + 5;
+      }
+
+      if (meta.title) {
+        y += 4;
+        const badgeText = meta.title;
+        ctx.save();
+        ctx.font = `900 ${szMeta}px ${fontText}`;
+        const bw = Math.min(contentWidth, Math.ceil(ctx.measureText(badgeText).width) + 28);
+        const bh = szMeta + 12;
+        const bx = Math.round((targetDots - bw) / 2);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx, Math.round(y), bw, bh);
+        ctx.restore();
+        drawText(badgeText, targetDots / 2, y + 6, {
+          size: szMeta,
+          weight: '900',
+          align: 'center',
+          maxWidth: contentWidth - 16,
+        });
+        y += bh + 6;
+      }
+
+      y += 6;
+      drawSolidRule(y, 2);
+      y += 10;
+
+      // 3. Invoice Meta (Non-overlapping clean rows)
+      drawText(`${meta.docNumberLabel || (isRTL ? 'رقم :' : 'N°:')} ${meta.docNumber || ''}`, startX, y, {
+        size: szMeta,
+        weight: '800',
+        align: startAlign,
+        maxWidth: contentWidth * 0.52,
+      });
+      drawText(meta.date || '', endX, y, {
+        size: szSmall,
+        weight: '700',
+        align: endAlign,
+        maxWidth: contentWidth * 0.48,
+        isNumeric: true,
+      });
+      y += szMeta + 8;
+
+      const customerText = `${meta.partyLabel || (isRTL ? 'الزبون :' : 'Client :')} ${
+        formatCustomerDisplayName(meta.customerName) || 'Client Divers'
+      }`;
+      const sellerText =
+        meta.showCashier !== false ? `${isRTL ? 'البائع:' : 'Vendeur:'} ${meta.sellerName || 'admin'}` : '';
+
+      if (is58) {
+        drawText(customerText, startX, y, { size: szMeta, weight: '800', align: startAlign, maxWidth: contentWidth });
+        y += szMeta + 6;
+        if (sellerText) {
+          drawText(sellerText, startX, y, { size: szSmall, weight: '700', align: startAlign, maxWidth: contentWidth });
+          y += szSmall + 6;
+        }
+      } else {
+        drawText(customerText, startX, y, {
+          size: szMeta,
+          weight: '800',
+          align: startAlign,
+          maxWidth: sellerText ? contentWidth * 0.6 : contentWidth,
+        });
+        if (sellerText) {
+          drawText(sellerText, endX, y, {
+            size: szMeta,
+            weight: '800',
+            align: endAlign,
+            maxWidth: contentWidth * 0.38,
+          });
+        }
+        y += szMeta + 8;
+      }
+
+      drawSolidRule(y, 2);
+      y += 10;
+
+      // 4. Items Table Header
+      const colItemX = startX;
+      const colQtyX = isRTL ? targetDots - pad - contentWidth * 0.49 : pad + contentWidth * 0.49;
+      const colPriceX = isRTL ? targetDots - pad - contentWidth * 0.72 : pad + contentWidth * 0.72;
+      const colTotalX = endX;
+      const itemColMaxW = contentWidth * 0.43;
+
+      drawText(isRTL ? 'المنتج' : 'Article', colItemX, y, { size: szItem, weight: '900', align: startAlign });
+      drawText(isRTL ? 'العدد' : 'Qté', colQtyX, y, { size: szItem, weight: '900', align: 'center' });
+      drawText(isRTL ? 'السعر' : 'Prix', colPriceX, y, { size: szItem, weight: '900', align: 'center' });
+      drawText(isRTL ? 'المجموع' : 'Total', colTotalX, y, { size: szItem, weight: '900', align: endAlign });
+      y += szItem + 8;
+      drawSolidRule(y, 3);
+      y += 10;
+
+      // 5. Items with Multi-line Wrapping (no squished Arabic names!)
+      for (const item of meta.items || []) {
+        const itemLabel =
+          item.discount && item.discount > 0 ? `${item.name} (-${item.discount}%)` : item.name;
+        const lines = wrapLines(ctx, itemLabel, itemColMaxW, `800 ${szItem}px ${fontText}`).slice(0, 3);
+
+        drawText(lines[0], colItemX, y, { size: szItem, weight: '800', align: startAlign });
+        drawText(String(item.quantity), colQtyX, y, {
+          size: szItem,
+          weight: '800',
+          align: 'center',
+          isNumeric: true,
+        });
+        drawText(Number(item.unitPrice || 0).toFixed(2), colPriceX, y, {
+          size: szItem,
+          weight: '800',
+          align: 'center',
+          isNumeric: true,
+        });
+        drawText(Number(item.total || 0).toFixed(2), colTotalX, y, {
+          size: szItem,
+          weight: '900',
+          align: endAlign,
+          isNumeric: true,
+        });
+        y += szItem + 7;
+
+        for (let li = 1; li < lines.length; li++) {
+          drawText(lines[li], colItemX, y, { size: szItem, weight: '800', align: startAlign });
+          y += szItem + 6;
+        }
+        y += 4;
+      }
+
+      y += 4;
+      drawSolidRule(y, 2);
+      y += 10;
+
+      // 6. Totals Summary
+      const drawMetaRow = (label: string, val: string) => {
+        drawText(label, startX, y, { size: szMeta, weight: '800', align: startAlign });
+        drawText(val, endX, y, { size: szMeta, weight: '900', align: endAlign, isNumeric: true });
+        y += szMeta + 8;
+      };
+
+      drawMetaRow(
+        isRTL ? 'المجموع:' : 'Sous-total:',
+        `${Number(meta.subtotal || 0).toFixed(2)} ${meta.currency}`
+      );
+      if (meta.discount && meta.discount > 0) {
+        drawMetaRow(
+          isRTL ? 'الخصم:' : 'Remise:',
+          `-${Number(meta.discount).toFixed(2)} ${meta.currency}`
+        );
+      }
+      if (meta.tax && meta.tax > 0) {
+        const tr =
+          meta.taxRate !== undefined && Number(meta.taxRate) > 0
+            ? Number(meta.taxRate)
+            : (meta.subtotal || 0) - (meta.discount || 0) > 0
+            ? Math.round((meta.tax / ((meta.subtotal || 0) - (meta.discount || 0))) * 100)
+            : 0;
+        const taxLabel =
+          tr > 0 ? (isRTL ? `الضريبة (${tr}%):` : `TVA (${tr}%):`) : isRTL ? 'الضريبة (%):' : 'TVA (%):';
+        drawMetaRow(taxLabel, `+${Number(meta.tax).toFixed(2)} ${meta.currency}`);
+      }
+
+      const prevBal = !meta.hidePaymentDetails ? Number(meta.previousBalance || 0) : 0;
+      if (prevBal > 0) {
+        drawMetaRow(
+          isRTL ? 'مجموع الفاتورة الحالي:' : 'Total Facture:',
+          `${Number(meta.total || 0).toFixed(2)} ${meta.currency}`
+        );
+        drawMetaRow(
+          isRTL ? 'كريدي قديم / مبلغ سابق:' : 'Ancien Crédit:',
+          `+${prevBal.toFixed(2)} ${meta.currency}`
+        );
+      }
+
+      const displayedGrandTotal = Number(meta.total || 0) + (prevBal > 0 ? prevBal : 0);
+
+      // Bold 3px Bordered Total Box
+      y += 4;
+      const boxH = szTotal + 22;
+      ctx.save();
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(pad, Math.round(y), contentWidth, boxH);
+      ctx.restore();
+
+      drawText(
+        prevBal > 0
+          ? isRTL
+            ? 'المجموع الكلي:'
+            : 'TOTAL GÉNÉRAL:'
+          : isRTL
+          ? 'المجموع الإجمالي:'
+          : 'TOTAL:',
+        isRTL ? startX - 10 : startX + 10,
+        y + 10,
+        { size: is58 ? 17 : 20, weight: '900', align: startAlign }
+      );
+      drawText(
+        `${displayedGrandTotal.toFixed(2)} ${meta.currency}`,
+        isRTL ? endX + 10 : endX - 10,
+        y + 9,
+        { size: szTotal, weight: '900', align: endAlign, isNumeric: true }
+      );
+      y += boxH + 12;
+
+      drawText(`${isRTL ? 'عدد المنتجات:' : 'Articles:'} ${(meta.items || []).length}`, targetDots / 2, y, {
+        size: szMeta,
+        weight: '800',
+        align: 'center',
+      });
+      y += szMeta + 8;
+
+      if (!meta.hidePaymentDetails && meta.showDebt !== false && meta.remainingDebt && meta.remainingDebt > 0) {
+        drawMetaRow(
+          isRTL ? 'المتبقي:' : 'Reste:',
+          `${Number(meta.remainingDebt).toFixed(2)} ${meta.currency}`
+        );
+      }
+
+      // 7. Crisp Code-39 Barcode
+      if (meta.showBarcode !== false && meta.docNumber) {
+        y += 6;
+        y += drawCode39BarcodeOnCanvas(
+          ctx,
+          meta.docNumber || 'INV',
+          targetDots / 2,
+          y,
+          is58 ? 44 : 56,
+          is58 ? 1.05 : 1.45
+        );
+      }
+
+      y += 8;
+      drawSolidRule(y, 2);
+      y += 12;
+
+      const footerLines = wrapLines(
+        ctx,
+        meta.footerText || (isRTL ? 'شكراً لتعاملكم معنا ومرحباً بكم في أي وقت!' : 'Thank you for your business!'),
+        contentWidth,
+        `800 ${szSmall}px ${fontText}`
+      );
+      for (const fl of footerLines) {
+        drawText(fl, targetDots / 2, y, { size: szSmall, weight: '800', align: 'center' });
+        y += szSmall + 6;
+      }
+
+      return Math.ceil(y + pad);
+    };
+
+    // Pass 1: Measure exact height
+    const scratch = document.createElement('canvas');
+    scratch.width = targetDots;
+    scratch.height = 1;
+    const scratchCtx = scratch.getContext('2d')!;
+    const totalHeight = Math.max(240, paintReceipt(scratchCtx));
+
+    // Pass 2: Render crisp 1:1 at exact native thermal dot resolution
+    const canvas = document.createElement('canvas');
+    canvas.width = targetDots;
+    canvas.height = totalHeight;
+    const ctx = canvas.getContext('2d')!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetDots, totalHeight);
+    paintReceipt(ctx);
+
+    return canvas;
+  }
+
+  /**
+   * Converts a structured PdfDocumentMeta (or POS receipt) into banded ESC/POS 1-bit monochrome
+   * raster images and streams them reliably to the thermal printer.
    */
   public static async printStructuredMeta(
     meta: PdfDocumentMeta,
     paperWidth: '58mm' | '80mm' = '80mm'
   ): Promise<void> {
-    const targetDots = paperWidth === '58mm' ? 384 : 576;
     const logoImg = await loadLogoImage(meta.storeLogoUrl);
-
-    // 1. Measure height on a scratch canvas
-    const scratchCanvas = document.createElement('canvas');
-    scratchCanvas.width = 1;
-    scratchCanvas.height = 1;
-    const scratchCtx = scratchCanvas.getContext('2d')!;
-    const logicalWidth = paperWidth === '58mm' ? 280 : 380;
-    const pad = paperWidth === '58mm' ? 10 : 16;
-
-    const usedHeight = Math.max(
-      320,
-      Math.ceil(paintDocumentContentOnContext(scratchCtx, { ...meta, mode: '80mm' }, logicalWidth, pad, logoImg))
-    );
-
-    // 2. Render high-res crisp receipt canvas
-    const scale = targetDots / logicalWidth;
-    const totalHeight = Math.ceil((usedHeight + 10) * scale);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetDots;
-    canvas.height = totalHeight;
-    const ctx = canvas.getContext('2d')!;
-
-    // Fill white background
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, targetDots, totalHeight);
-
-    // Draw scaled content
-    ctx.save();
-    ctx.scale(scale, scale);
-    paintDocumentContentOnContext(ctx, { ...meta, mode: '80mm' }, logicalWidth, pad, logoImg);
-    ctx.restore();
-
-    // 3. Convert Canvas Image Data to ESC/POS Raster Bitmap (GS v 0)
-    const imgData = ctx.getImageData(0, 0, targetDots, totalHeight);
-    const escPosBytes = this.convertImageDataToEscPosRaster(imgData, targetDots, totalHeight);
-
-    // 4. Send ESC/POS to portable printer!
-    await this.sendRawEscPos(escPosBytes);
+    const canvas = this.renderHighContrastThermalCanvas(meta, paperWidth, logoImg);
+    const imgData = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+    const packets = this.convertImageDataToEscPosBands(imgData, canvas.width, canvas.height);
+    await this.sendEscPosPackets(packets);
   }
 
   /**
-   * Encodes canvas image data into an ESC/POS Monochrome Raster Command:
-   * ESC @ (init) + GS v 0 0 xL xH yL yH + [raster bytes] + feed lines
+   * Encodes canvas image data into banded ESC/POS Monochrome Raster Commands:
+   * - Packet 0: ESC @ (init)
+   * - Band packets (128 dot-rows each): GS v 0 0 xL xH yL yH + [raster bytes]
+   * - Final packet: ESC d 5 (feed 5 lines for tear bar)
    */
-  private static convertImageDataToEscPosRaster(
+  private static convertImageDataToEscPosBands(
     imgData: ImageData,
     width: number,
     height: number
-  ): Uint8Array {
+  ): Uint8Array[] {
     const widthBytes = Math.ceil(width / 8);
-    const rasterDataSize = widthBytes * height;
     const data = imgData.data;
 
-    // Header:
-    // ESC @ (0x1B, 0x40) - Init
-    // GS v 0 m xL xH yL yH (0x1D, 0x76, 0x30, 0x00, xL, xH, yL, yH)
-    // Footer:
-    // Feed 4 lines (0x1B, 0x64, 0x04)
-    const header = [
-      0x1b,
-      0x40, // Init printer
-      0x1d,
-      0x76,
-      0x30,
-      0x00, // GS v 0 0
-      widthBytes % 256,
-      Math.floor(widthBytes / 256), // xL, xH
-      height % 256,
-      Math.floor(height / 256), // yL, yH
-    ];
+    // Trim trailing completely blank white rows at the bottom to avoid wasting paper
+    let effectiveHeight = height;
+    while (effectiveHeight > 40) {
+      const y = effectiveHeight - 1;
+      let rowHasDot = false;
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4;
+        const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        if (data[idx + 3] > 128 && lum < 210) {
+          rowHasDot = true;
+          break;
+        }
+      }
+      if (rowHasDot) break;
+      effectiveHeight--;
+    }
+    effectiveHeight = Math.min(height, effectiveHeight + 12);
 
-    const footer = [
-      0x1b,
-      0x64,
-      0x05, // Feed 5 lines for manual tear bar
-    ];
+    const packets: Uint8Array[] = [];
+    // Initialize printer once
+    packets.push(new Uint8Array([0x1b, 0x40]));
 
-    const result = new Uint8Array(header.length + rasterDataSize + footer.length);
-    result.set(header, 0);
+    const BAND_HEIGHT = 128;
+    for (let startY = 0; startY < effectiveHeight; startY += BAND_HEIGHT) {
+      const bandRows = Math.min(BAND_HEIGHT, effectiveHeight - startY);
+      const header = [
+        0x1d,
+        0x76,
+        0x30,
+        0x00, // GS v 0 0 (normal density)
+        widthBytes % 256,
+        Math.floor(widthBytes / 256),
+        bandRows % 256,
+        Math.floor(bandRows / 256),
+      ];
+      const bandBuf = new Uint8Array(header.length + widthBytes * bandRows);
+      bandBuf.set(header, 0);
 
-    let offset = header.length;
-
-    for (let y = 0; y < height; y++) {
-      for (let xByte = 0; xByte < widthBytes; xByte++) {
-        let byteVal = 0;
-        for (let b = 0; b < 8; b++) {
-          const x = xByte * 8 + b;
-          if (x < width) {
-            const idx = (y * width + x) * 4;
-            const r = data[idx];
-            const g = data[idx + 1];
-            const bl = data[idx + 2];
-            const a = data[idx + 3];
-
-            // Luminance thresholding (1 = Black dot, 0 = White)
-            // Transparent pixels or light pixels are white (0)
-            const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-            if (a > 128 && lum < 165) {
-              byteVal |= 1 << (7 - b);
+      let offset = header.length;
+      for (let row = 0; row < bandRows; row++) {
+        const y = startY + row;
+        for (let xByte = 0; xByte < widthBytes; xByte++) {
+          let byteVal = 0;
+          for (let b = 0; b < 8; b++) {
+            const x = xByte * 8 + b;
+            if (x < width) {
+              const idx = (y * width + x) * 4;
+              const a = data[idx + 3];
+              const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+              // High-contrast threshold (< 210) keeps anti-aliased Arabic & divider strokes crisp and dark
+              if (a > 128 && lum < 210) {
+                byteVal |= 1 << (7 - b);
+              }
             }
           }
+          bandBuf[offset++] = byteVal;
         }
-        result[offset++] = byteVal;
       }
+      packets.push(bandBuf);
     }
 
-    result.set(footer, offset);
-    return result;
+    // Feed 5 lines for tear bar
+    packets.push(new Uint8Array([0x1b, 0x64, 0x05]));
+    return packets;
   }
 
   /**
    * Prints an immediate test ticket to verify printer pairing and Arabic rendering.
    */
-  public static async printTestReceipt(storeName = 'Smart POS Pro'): Promise<void> {
+  public static async printTestReceipt(
+    storeName = 'Smart POS Pro',
+    paperWidth: '58mm' | '80mm' = '80mm'
+  ): Promise<void> {
     const testMeta: PdfDocumentMeta = {
       title: 'وصل تجريبي - Test Print',
       docNumber: 'TEST-' + Math.floor(1000 + Math.random() * 9000),
@@ -457,6 +1079,6 @@ export class BlePrinterService {
       showBarcode: true,
     };
 
-    await this.printStructuredMeta(testMeta, '80mm');
+    await this.printStructuredMeta(testMeta, paperWidth);
   }
 }

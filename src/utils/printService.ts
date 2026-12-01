@@ -148,14 +148,15 @@ export function generateCode39BarcodeSvg(value: string, height = 38): string {
 }
 
 /**
- * Draws a Code-39 barcode directly onto an HTML5 Canvas context for 80mm PDF exports.
+ * Draws a Code-39 barcode directly onto an HTML5 Canvas context for 80mm PDF exports & Bluetooth thermal receipts.
  */
-function drawCode39BarcodeOnCanvas(
+export function drawCode39BarcodeOnCanvas(
   ctx: CanvasRenderingContext2D,
   value: string,
   centerX: number,
   topY: number,
-  barHeight = 36
+  barHeight = 36,
+  barScale = 1
 ): number {
   const cleanInput =
     (value || 'INV')
@@ -163,18 +164,19 @@ function drawCode39BarcodeOnCanvas(
       .replace(/[^0-9A-Z\-. $/+%]/g, '') || 'INV001';
   const fullText = `*${cleanInput}*`;
 
-  const narrow = 1.35;
-  const wide = 3.1;
-  const gap = 1.35;
+  const narrow = 1.35 * barScale;
+  const wide = 3.1 * barScale;
+  const gap = 1.35 * barScale;
 
   let totalW = 0;
   for (let i = 0; i < fullText.length; i++) {
     const pattern = CODE39_MAP[fullText[i]] || CODE39_MAP['0'];
     for (let j = 0; j < 9; j++) {
-      totalW += pattern[j] === 'w' ? wide : narrow;
+      totalW += pattern[j] === 'W' ? wide : narrow;
     }
     totalW += gap;
   }
+  totalW -= gap;
 
   let curX = centerX - totalW / 2;
   ctx.save();
@@ -183,22 +185,23 @@ function drawCode39BarcodeOnCanvas(
     const pattern = CODE39_MAP[fullText[i]] || CODE39_MAP['0'];
     for (let j = 0; j < 9; j++) {
       const isBar = j % 2 === 0;
-      const w = pattern[j] === 'w' ? wide : narrow;
+      const w = pattern[j] === 'W' ? wide : narrow;
       if (isBar) {
-        ctx.fillRect(curX, topY, w, barHeight);
+        ctx.fillRect(Math.round(curX), Math.round(topY), Math.max(1, Math.round(w)), Math.round(barHeight));
       }
       curX += w;
     }
     curX += gap;
   }
 
-  ctx.font = `700 10px 'Tahoma', 'Arial', monospace`;
+  const labelFontSize = Math.round(10 * barScale);
+  ctx.font = `700 ${labelFontSize}px 'Tahoma', 'Arial', monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  ctx.fillText(fullText, centerX, topY + barHeight + 3);
+  ctx.fillText(fullText, centerX, Math.round(topY + barHeight + 3 * barScale));
   ctx.restore();
 
-  return barHeight + 16;
+  return Math.round(barHeight + 16 * barScale);
 }
 
 export function formatCustomerDisplayName(name?: string): string {

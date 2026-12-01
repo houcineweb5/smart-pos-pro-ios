@@ -10,10 +10,11 @@ import { languages } from '../languages';
 import { 
   FileText, Plus, Search, Eye, EyeOff, Printer, Trash2, ArrowRightLeft, CheckCircle2, 
   Calendar, User, AlertCircle, X, Check, RefreshCw, FileCheck, Truck, ClipboardList,
-  Edit, ArrowUpRight, Copy, Share2, Receipt, ShoppingCart, FileSpreadsheet, ArrowRight, FileDown, TrendingUp
+  Edit, ArrowUpRight, Copy, Share2, Receipt, ShoppingCart, FileSpreadsheet, ArrowRight, FileDown, TrendingUp, Bluetooth, Loader2
 } from 'lucide-react';
 import { parseDecimal, sanitizeDecimalInput } from '../utils/numberInput';
 import { printHtmlContent, exportStructuredPdf, buildUnified80mmReceiptHtml, buildStructuredA4Html } from '../utils/printService';
+import { BlePrinterService } from '../utils/blePrinterService';
 import { amountToWordsAr, amountToWordsFr } from '../utils/numberToWords';
 import { generateBarcodeSvg } from '../utils/barcode';
 import { getDevicePrefix } from '../utils/cloudSync';
@@ -61,6 +62,8 @@ export default function CommercialDocuments({
   const [toDate, setToDate] = useState<string>('');
   const [viewingDoc, setViewingDoc] = useState<CommercialDocument | null>(null);
   const [receiptPreviewDoc, setReceiptPreviewDoc] = useState<CommercialDocument | null>(null);
+  const [postSavePrintDoc, setPostSavePrintDoc] = useState<CommercialDocument | null>(null);
+  const [isPrintingBle, setIsPrintingBle] = useState(false);
   const [showPaymentInOfficialInvoice, setShowPaymentInOfficialInvoice] = useState(false);
   const [editingDoc, setEditingDoc] = useState<CommercialDocument | null>(null);
   const [isCreating, setIsCreating] = useState(false);
@@ -639,6 +642,7 @@ export default function CommercialDocuments({
     onSaveDocument(newDoc);
     setIsCreating(false);
     setEditingDoc(null);
+    setPostSavePrintDoc(newDoc);
     if (activeType === 'facture') {
       showToast(
         lang === 'ar'
@@ -846,6 +850,25 @@ export default function CommercialDocuments({
     } catch (err) {
       console.error('PDF export error:', err);
       showToast(lang === 'ar' ? 'تعذر تصدير ملف PDF، يرجى المحاولة مجدداً' : 'Erreur lors de l\'export PDF');
+    }
+  };
+
+  const handleBlePrintDoc = async (doc: CommercialDocument) => {
+    if (!doc || isPrintingBle) return;
+    setIsPrintingBle(true);
+    try {
+      if (!BlePrinterService.getSavedPrinter()) {
+        await BlePrinterService.scanAndConnect();
+      }
+      const isFacture = doc.docType === 'facture';
+      const hidePay = isFacture ? !showPaymentInOfficialInvoice : true;
+      const meta = buildDocPdfMeta(doc, '80mm', hidePay);
+      await BlePrinterService.printStructuredMeta(meta, config.blePrinterPaperWidth || '80mm');
+      showToast(lang === 'ar' ? '✓ تمت الطباعة عبر البلوتوث بنجاح!' : '✓ Imprimé via Bluetooth avec succès!');
+    } catch (err: any) {
+      showToast(`⚠️ ${err?.message || (lang === 'ar' ? 'تعذر الطباعة عبر البلوتوث' : 'Erreur d\'impression Bluetooth')}`);
+    } finally {
+      setIsPrintingBle(false);
     }
   };
 
@@ -2706,6 +2729,20 @@ export default function CommercialDocuments({
                   <span>{lang === 'ar' ? 'إيصال (80mm)' : 'Ticket (80mm)'}</span>
                 </button>
 
+                {/* Bluetooth Thermal Print button */}
+                {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                  <button
+                    type="button"
+                    disabled={isPrintingBle}
+                    onClick={() => handleBlePrintDoc(viewingDoc)}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition shadow-xs disabled:opacity-50"
+                    title={lang === 'ar' ? 'طباعة مباشرة عبر طابعة البلوتوث المحمولة' : 'Imprimer via Bluetooth'}
+                  >
+                    {isPrintingBle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bluetooth className="w-3.5 h-3.5" />}
+                    <span>{lang === 'ar' ? 'بلوتوث' : 'Bluetooth'}</span>
+                  </button>
+                )}
+
                 {/* PDF button */}
                 <button
                   type="button"
@@ -3097,15 +3134,26 @@ export default function CommercialDocuments({
               />
             </div>
 
-            <div className="bg-white p-3 border-t border-slate-200 flex gap-2 shrink-0">
+            <div className="bg-white p-3 border-t border-slate-200 flex flex-wrap gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => triggerReceipt80mmPrint(receiptPreviewDoc)}
-                className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                className="flex-1 min-w-[110px] py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 <span>{lang === 'ar' ? 'طباعة 80mm' : 'Imprimer 80mm'}</span>
               </button>
+              {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                <button
+                  type="button"
+                  disabled={isPrintingBle}
+                  onClick={() => handleBlePrintDoc(receiptPreviewDoc)}
+                  className="py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isPrintingBle ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bluetooth className="w-4 h-4" />}
+                  <span>{lang === 'ar' ? 'بلوتوث' : 'BLE'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleExportDocPdf(receiptPreviewDoc, '80mm')}
@@ -3120,6 +3168,173 @@ export default function CommercialDocuments({
                 className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
               >
                 {lang === 'ar' ? 'إغلاق' : 'Fermer'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* MODAL 2C: POST-SAVE ALL AVAILABLE PRINT OPTIONS MODAL */}
+      {postSavePrintDoc && createPortal(
+        <div
+          dir={isRTL ? 'rtl' : 'ltr'}
+          className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-[140] safe-modal-overlay"
+          onClick={() => setPostSavePrintDoc(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md max-h-[88dvh] flex flex-col overflow-hidden my-auto animate-fade-in"
+          >
+            <div className="bg-gradient-to-r from-emerald-600 to-teal-700 text-white px-4 py-3.5 sm:px-5 sm:py-4 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 bg-white/20 rounded-xl shrink-0">
+                  <CheckCircle2 className="w-5 h-5 text-white" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black truncate">
+                    {lang === 'ar' ? 'تم حفظ الوثيقة بنجاح!' : 'Document enregistré !'}
+                  </h3>
+                  <p className="text-[11px] text-emerald-100 font-mono truncate">
+                    {getDocTypeLabel(postSavePrintDoc.docType)} • {postSavePrintDoc.docNumber}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPostSavePrintDoc(null)}
+                className="p-1.5 hover:bg-white/20 rounded-lg transition cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-2.5">
+              <p className="text-xs font-bold text-slate-600 mb-1">
+                {lang === 'ar' ? 'اختر طريقة الطباعة أو التصدير المتوفرة:' : 'Choisissez une option d\'impression :'}
+              </p>
+
+              {/* 1. Official A4 Print */}
+              <button
+                type="button"
+                onClick={() => triggerPrint(postSavePrintDoc, false)}
+                className="w-full p-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-black text-xs flex items-center justify-between transition cursor-pointer shadow-xs"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Printer className="w-4 h-4 text-indigo-300" />
+                  <span>
+                    {postSavePrintDoc.docType === 'facture'
+                      ? (lang === 'ar' ? 'طباعة فاتورة رسمية A4 (بدون سداد)' : 'Imprimer Facture Officielle A4')
+                      : (lang === 'ar' ? 'طباعة رسمية A4' : 'Imprimer A4')}
+                  </span>
+                </span>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-white/15 font-mono">A4</span>
+              </button>
+
+              {/* 2. A4 with payment (only for facture) */}
+              {postSavePrintDoc.docType === 'facture' && (
+                <button
+                  type="button"
+                  onClick={() => triggerPrint(postSavePrintDoc, true)}
+                  className="w-full p-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-xs flex items-center justify-between transition cursor-pointer shadow-xs"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Printer className="w-4 h-4 text-amber-300" />
+                    <span>{lang === 'ar' ? 'طباعة A4 مع السداد والباقي' : 'Imprimer A4 avec Paiement'}</span>
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-white/20 font-mono">A4+</span>
+                </button>
+              )}
+
+              {/* 3. 80mm Thermal Receipt Print */}
+              <button
+                type="button"
+                onClick={() => triggerReceipt80mmPrint(postSavePrintDoc)}
+                className="w-full p-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs flex items-center justify-between transition cursor-pointer shadow-xs"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Receipt className="w-4 h-4 text-emerald-100" />
+                  <span>{lang === 'ar' ? 'طباعة إيصال حراري صغير (80mm)' : 'Imprimer Ticket Thermique (80mm)'}</span>
+                </span>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-white/20 font-mono">80mm</span>
+              </button>
+
+              {/* 4. Bluetooth Thermal Print */}
+              {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                <button
+                  type="button"
+                  disabled={isPrintingBle}
+                  onClick={() => handleBlePrintDoc(postSavePrintDoc)}
+                  className="w-full p-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-xs flex items-center justify-between transition cursor-pointer shadow-xs disabled:opacity-50"
+                >
+                  <span className="flex items-center gap-2.5">
+                    {isPrintingBle ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bluetooth className="w-4 h-4 text-blue-100" />}
+                    <span>
+                      {isPrintingBle
+                        ? (lang === 'ar' ? 'جاري الطباعة بالبلوتوث...' : 'Impression Bluetooth...')
+                        : (lang === 'ar' ? 'طباعة مباشرة عبر البلوتوث (محمولة)' : 'Imprimer via Bluetooth')}
+                    </span>
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-white/20 font-mono">{config.blePrinterPaperWidth || '80mm'}</span>
+                </button>
+              )}
+
+              {/* 5. Preview 80mm & Preview A4 */}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const doc = postSavePrintDoc;
+                    setPostSavePrintDoc(null);
+                    setViewingDoc(doc);
+                  }}
+                  className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>{lang === 'ar' ? 'معاينة A4' : 'Aperçu A4'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const doc = postSavePrintDoc;
+                    setPostSavePrintDoc(null);
+                    setReceiptPreviewDoc(doc);
+                  }}
+                  className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Receipt className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>{lang === 'ar' ? 'معاينة 80mm' : 'Aperçu 80mm'}</span>
+                </button>
+              </div>
+
+              {/* 6. Export PDF (A4 & 80mm) */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleExportDocPdf(postSavePrintDoc, 'a4', false)}
+                  className="p-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'تصدير PDF (A4)' : 'PDF (A4)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportDocPdf(postSavePrintDoc, '80mm', false)}
+                  className="p-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'تصدير PDF (80mm)' : 'PDF (80mm)'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 border-t border-slate-200 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPostSavePrintDoc(null)}
+                className="w-full py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-black rounded-xl text-xs transition cursor-pointer"
+              >
+                {lang === 'ar' ? 'إغلاق والعودة للقائمة' : 'Fermer'}
               </button>
             </div>
           </div>

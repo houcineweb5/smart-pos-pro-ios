@@ -7,10 +7,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ActiveTab, Customer, Invoice, Language, Product, SaleItem, StoreConfig, Employee } from '../types';
 import { languages } from '../languages';
-import { Receipt, Search, Eye, EyeOff, Printer, X, DollarSign, Calendar, CheckSquare, AlertTriangle, Clock, Trash2, RotateCcw, MessageCircle, Share2, CheckCircle2, User, FileSpreadsheet, FileDown, ArrowRight, TrendingUp, Edit, Plus, Save, Camera, ScanBarcode } from 'lucide-react';
+import { Receipt, Search, Eye, EyeOff, Printer, X, DollarSign, Calendar, CheckSquare, AlertTriangle, Clock, Trash2, RotateCcw, MessageCircle, Share2, CheckCircle2, User, FileSpreadsheet, FileDown, ArrowRight, TrendingUp, Edit, Plus, Save, Camera, ScanBarcode, Bluetooth, Loader2 } from 'lucide-react';
 import { generateBarcodeSvg } from '../utils/barcode';
 import { parseDecimal, sanitizeDecimalInput } from '../utils/numberInput';
 import { printHtmlContent, exportStructuredPdf, PdfDocumentMeta, buildUnified80mmReceiptHtml, buildStructuredA4Html, A4_PRINT_THEMES } from '../utils/printService';
+import { BlePrinterService } from '../utils/blePrinterService';
 import { amountToWordsAr, amountToWordsFr } from '../utils/numberToWords';
 import { pullCloudBarcodeScan } from '../utils/cloudSync';
 import CameraBarcodeModal from './CameraBarcodeModal';
@@ -39,6 +40,8 @@ export default function Invoices({ invoices, products = [], customers = [], conf
   const [viewInvoice, setViewInvoice] = useState<Invoice | null>(null);
   const [receiptPreviewInvoice, setReceiptPreviewInvoice] = useState<Invoice | null>(null);
   const [showPaymentInOfficialInvoice, setShowPaymentInOfficialInvoice] = useState(false);
+  const [isPrintingBle, setIsPrintingBle] = useState(false);
+  const [bleStatusNotice, setBleStatusNotice] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Sales return states
   const [returningInvoice, setReturningInvoice] = useState<Invoice | null>(null);
@@ -798,6 +801,32 @@ export default function Invoices({ invoices, products = [], customers = [], conf
     );
   };
 
+  const handleBlePrintInvoice = async (inv: Invoice) => {
+    if (!inv || isPrintingBle) return;
+    setIsPrintingBle(true);
+    setBleStatusNotice(null);
+    try {
+      if (!BlePrinterService.getSavedPrinter()) {
+        await BlePrinterService.scanAndConnect();
+      }
+      const meta = buildInvoicePdfMeta(inv, '80mm');
+      await BlePrinterService.printStructuredMeta(meta, config.blePrinterPaperWidth || '80mm');
+      setBleStatusNotice({
+        text: lang === 'ar' ? '✓ تمت الطباعة عبر البلوتوث بنجاح!' : '✓ Imprimé via Bluetooth avec succès!',
+        type: 'success',
+      });
+      setTimeout(() => setBleStatusNotice(null), 3500);
+    } catch (err: any) {
+      setBleStatusNotice({
+        text: err?.message || (lang === 'ar' ? 'فشل الاتصال بطابعة البلوتوث' : 'Erreur Bluetooth'),
+        type: 'error',
+      });
+      setTimeout(() => setBleStatusNotice(null), 5000);
+    } finally {
+      setIsPrintingBle(false);
+    }
+  };
+
   const triggerPrintThermalReceipt = (invOverride?: Invoice, openPreviewOnly = false) => {
     const rawInv = invOverride || viewInvoice || receiptPreviewInvoice;
     if (!rawInv) return;
@@ -1393,7 +1422,7 @@ export default function Invoices({ invoices, products = [], customers = [], conf
                 </button>
                 <span className="text-[11px] font-black truncate">{lang === 'ar' ? 'إيصال المبيعات (80mm)' : 'Receipt (80mm)'}</span>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => handleExportInvoicePdf(receiptPreviewInvoice, '80mm')}
@@ -1402,6 +1431,18 @@ export default function Invoices({ invoices, products = [], customers = [], conf
                   <FileDown className="w-3.5 h-3.5" />
                   <span>PDF</span>
                 </button>
+                {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                  <button
+                    type="button"
+                    disabled={isPrintingBle}
+                    onClick={() => handleBlePrintInvoice(receiptPreviewInvoice)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-lg transition shrink-0 cursor-pointer shadow-xs disabled:opacity-50"
+                    title={lang === 'ar' ? 'طباعة مباشرة عبر طابعة البلوتوث المحمولة' : 'Imprimer via Bluetooth'}
+                  >
+                    {isPrintingBle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bluetooth className="w-3.5 h-3.5" />}
+                    <span>{lang === 'ar' ? 'بلوتوث' : 'BLE'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => triggerPrintThermalReceipt(receiptPreviewInvoice, false)}
@@ -1413,6 +1454,14 @@ export default function Invoices({ invoices, products = [], customers = [], conf
               </div>
             </div>
 
+            {bleStatusNotice && (
+              <div className={`px-3 py-2 text-xs font-bold text-center shrink-0 ${
+                bleStatusNotice.type === 'success' ? 'bg-emerald-50 text-emerald-800 border-b border-emerald-200' : 'bg-rose-50 text-rose-800 border-b border-rose-200'
+              }`}>
+                {bleStatusNotice.text}
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto p-4 bg-slate-100 flex justify-center">
               <div
                 className="w-[72mm] max-w-[72mm] p-3 bg-white shadow-md rounded-md border border-slate-300 text-xs font-bold leading-normal text-black"
@@ -1420,21 +1469,32 @@ export default function Invoices({ invoices, products = [], customers = [], conf
               />
             </div>
 
-            <div className="p-3 bg-slate-50 border-t border-slate-100 shrink-0 flex items-center gap-2">
+            <div className="p-3 bg-slate-50 border-t border-slate-100 shrink-0 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setReceiptPreviewInvoice(null)}
-                className="flex-1 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-black rounded-xl text-xs transition cursor-pointer"
+                className="px-3.5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-black rounded-xl text-xs transition cursor-pointer shrink-0"
               >
-                {lang === 'ar' ? 'إغلاق المعاينة' : 'Close Preview'}
+                {lang === 'ar' ? 'إغلاق' : 'Close'}
               </button>
+              {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                <button
+                  type="button"
+                  disabled={isPrintingBle}
+                  onClick={() => handleBlePrintInvoice(receiptPreviewInvoice)}
+                  className="flex-1 min-w-[110px] py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {isPrintingBle ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bluetooth className="w-4 h-4" />}
+                  <span>{isPrintingBle ? (lang === 'ar' ? 'جاري الطباعة...' : 'Impression...') : (lang === 'ar' ? 'طباعة بلوتوث' : 'Bluetooth')}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => triggerPrintThermalReceipt(receiptPreviewInvoice, false)}
-                className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
+                className="flex-1 min-w-[110px] py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <Printer className="w-4 h-4" />
-                <span>{lang === 'ar' ? 'طباعة الإيصال الآن' : 'Print Receipt Now'}</span>
+                <span>{lang === 'ar' ? 'طباعة الإيصال' : 'Print Receipt'}</span>
               </button>
             </div>
           </div>
@@ -1526,6 +1586,19 @@ export default function Invoices({ invoices, products = [], customers = [], conf
                           <FileDown className="w-3.5 h-3.5" />
                           <span>{isOfficial ? (lang === 'ar' ? 'PDF رسمي' : 'PDF Officiel') : 'PDF'}</span>
                         </button>
+                        {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                          <button
+                            id="print-ble-btn"
+                            type="button"
+                            disabled={isPrintingBle}
+                            onClick={() => handleBlePrintInvoice(viewInvoice)}
+                            className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition shadow-xs disabled:opacity-50"
+                            title={lang === 'ar' ? 'طباعة عبر البلوتوث (80mm)' : 'Bluetooth Print (80mm)'}
+                          >
+                            {isPrintingBle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bluetooth className="w-3.5 h-3.5" />}
+                            <span>{lang === 'ar' ? 'بلوتوث' : 'BLE'}</span>
+                          </button>
+                        )}
                         <button
                           id="print-thermal-btn"
                           type="button"
