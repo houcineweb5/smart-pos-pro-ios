@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { StoreConfig, Language } from '../types';
 import { Building2, Coins, Phone, MapPin, FileText, Lock, Sparkles, Check } from 'lucide-react';
@@ -35,6 +35,17 @@ export default function FirstRunWizardModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setStoreName(config.name === 'Smart Pos' || config.name === 'Store' ? '' : config.name || '');
+      setCurrency(config.currency || 'MAD');
+      setPhone(config.phone || '');
+      setAddress(config.address || '');
+      setTaxNumber(config.taxNumber || '');
+      setRegistrationNumber(config.registrationNumber || '');
+    }
+  }, [isOpen, config]);
 
   if (!isOpen) return null;
 
@@ -91,13 +102,22 @@ export default function FirstRunWizardModal({
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-[220] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-md safe-modal-overlay">
+    <div
+      className="fixed inset-0 z-[220] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-md"
+      style={{
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)'
+      }}
+    >
       <div
-        className="w-full max-w-xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 max-h-[88dvh] sm:max-h-[90vh] flex flex-col overflow-hidden my-auto animate-fade-in"
+        className="w-full h-full sm:h-auto sm:max-h-[90dvh] sm:max-w-xl bg-white rounded-none sm:rounded-3xl shadow-2xl border-0 sm:border sm:border-slate-200 flex flex-col overflow-hidden"
         dir={isRTL ? 'rtl' : 'ltr'}
       >
         {/* Header Banner */}
-        <div className="bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 px-4 py-3.5 sm:p-6 text-white shrink-0">
+        <div
+          className="bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 px-4 pb-3.5 sm:p-6 text-white shrink-0"
+          style={{ paddingTop: 'max(0.9rem, env(safe-area-inset-top, 0px))' }}
+        >
           <div className="flex items-center gap-2.5 sm:gap-3">
             <div className="p-2 sm:p-2.5 bg-white/20 backdrop-blur-xs rounded-xl sm:rounded-2xl shrink-0">
               <Sparkles className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300" />
@@ -114,7 +134,10 @@ export default function FirstRunWizardModal({
         </div>
 
         <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-3.5 sm:space-y-4">
+          <div
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-3.5 sm:space-y-4"
+            style={{ WebkitOverflowScrolling: 'touch' }}
+          >
             {errorMsg && (
               <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-bold">
                 {errorMsg}
@@ -134,7 +157,7 @@ export default function FirstRunWizardModal({
                   value={storeName}
                   onChange={(e) => setStoreName(e.target.value)}
                   placeholder={isRTL ? 'مثال: سوبرماركت الأمل أو مؤسسة النور' : 'e.g. Al-Amal Market'}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
@@ -147,7 +170,7 @@ export default function FirstRunWizardModal({
                 <select
                   value={currency}
                   onChange={(e) => setCurrency(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
                   {currencies.map((c) => (
                     <option key={c.code} value={c.code}>
@@ -169,7 +192,7 @@ export default function FirstRunWizardModal({
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="0600000000"
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
                 />
               </div>
 
@@ -184,7 +207,7 @@ export default function FirstRunWizardModal({
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   placeholder={isRTL ? 'المدينة، الشارع، رقم المحل' : 'City, Street'}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
@@ -199,7 +222,7 @@ export default function FirstRunWizardModal({
                   value={taxNumber}
                   onChange={(e) => setTaxNumber(e.target.value)}
                   placeholder="RC / IF / NIF"
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
@@ -213,7 +236,7 @@ export default function FirstRunWizardModal({
                   value={registrationNumber}
                   onChange={(e) => setRegistrationNumber(e.target.value)}
                   placeholder="ICE / NIS"
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-sm font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
             </div>
@@ -231,7 +254,7 @@ export default function FirstRunWizardModal({
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder={isRTL ? 'كلمة مرور جديدة للمدير' : 'New Admin Password'}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div>
@@ -240,7 +263,7 @@ export default function FirstRunWizardModal({
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder={isRTL ? 'تأكيد كلمة المرور' : 'Confirm Password'}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base sm:text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
               </div>
@@ -253,7 +276,10 @@ export default function FirstRunWizardModal({
           </div>
 
           {/* Sticky Action Button Footer */}
-          <div className="p-3.5 sm:px-6 sm:py-4 bg-slate-50 border-t border-slate-200 shrink-0">
+          <div
+            className="px-4 pt-3 sm:px-6 sm:py-4 bg-slate-50 border-t border-slate-200 shrink-0"
+            style={{ paddingBottom: 'max(0.9rem, env(safe-area-inset-bottom, 0px))' }}
+          >
             <button
               type="submit"
               disabled={isSubmitting}

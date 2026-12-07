@@ -1431,7 +1431,7 @@ export default function Invoices({ invoices, products = [], customers = [], conf
                   <FileDown className="w-3.5 h-3.5" />
                   <span>PDF</span>
                 </button>
-                {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                {Boolean(config.enableBleThermalPrinter) && (
                   <button
                     type="button"
                     disabled={isPrintingBle}
@@ -1477,7 +1477,7 @@ export default function Invoices({ invoices, products = [], customers = [], conf
               >
                 {lang === 'ar' ? 'إغلاق' : 'Close'}
               </button>
-              {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+              {Boolean(config.enableBleThermalPrinter) && (
                 <button
                   type="button"
                   disabled={isPrintingBle}
@@ -1586,7 +1586,7 @@ export default function Invoices({ invoices, products = [], customers = [], conf
                           <FileDown className="w-3.5 h-3.5" />
                           <span>{isOfficial ? (lang === 'ar' ? 'PDF رسمي' : 'PDF Officiel') : 'PDF'}</span>
                         </button>
-                        {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                        {Boolean(config.enableBleThermalPrinter) && (
                           <button
                             id="print-ble-btn"
                             type="button"

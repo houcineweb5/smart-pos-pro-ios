@@ -2730,7 +2730,7 @@ export default function CommercialDocuments({
                 </button>
 
                 {/* Bluetooth Thermal Print button */}
-                {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                {Boolean(config.enableBleThermalPrinter) && (
                   <button
                     type="button"
                     disabled={isPrintingBle}
@@ -3143,7 +3143,7 @@ export default function CommercialDocuments({
                 <Printer className="w-4 h-4" />
                 <span>{lang === 'ar' ? 'طباعة 80mm' : 'Imprimer 80mm'}</span>
               </button>
-              {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+              {Boolean(config.enableBleThermalPrinter) && (
                 <button
                   type="button"
                   disabled={isPrintingBle}
@@ -3260,7 +3260,7 @@ export default function CommercialDocuments({
               </button>
 
               {/* 4. Bluetooth Thermal Print */}
-              {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+              {Boolean(config.enableBleThermalPrinter) && (
                 <button
                   type="button"
                   disabled={isPrintingBle}

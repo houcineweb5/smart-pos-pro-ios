@@ -674,7 +674,8 @@ export default function POS({ products, customers, config, onAddTransaction, onR
           : inv.paymentMethod === 'card'
           ? (lang === 'ar' ? 'بطاقة بنكية' : 'Card')
           : (lang === 'ar' ? 'دين (آجل)' : 'Debt'),
-      remainingDebt: config.showDebtOnInvoice !== false && inv.paymentMethod === 'debt' ? Math.max(0, inv.total - inv.amountPaid) : 0
+      remainingDebt: config.showDebtOnInvoice !== false && inv.paymentMethod === 'debt' ? Math.max(0, inv.total - inv.amountPaid) : 0,
+      footerText: config.receiptFooterMessage || undefined
     };
   };
 
@@ -716,20 +717,8 @@ export default function POS({ products, customers, config, onAddTransaction, onR
 
     // 1. Direct Portable Bluetooth Thermal Printer (if enabled in settings)
     if (config.enableBleThermalPrinter) {
-      const savedPrinter = BlePrinterService.getSavedPrinter();
-      if (savedPrinter) {
-        await handleBlePrintPos(activeInv, false);
-        return;
-      }
-      // On mobile (iPhone / Android), if BLE is enabled but this phone hasn't paired yet,
-      // don't hijack the modal with the OS PDF share sheet — let the user tap BLE or Print inside the modal.
-      if (BlePrinterService.isSupported()) {
-        setBleStatusNotice({
-          text: lang === 'ar' ? 'اضغط على زر (بلوتوث) أعلاه لاختيار الطابعة وربطها بهذا الهاتف' : 'Appuyez sur BLE pour associer votre imprimante',
-          type: 'error'
-        });
-        return;
-      }
+      await handleBlePrintPos(activeInv, true);
+      return;
     }
 
     // 2. Standard Fallback Print (Desktop USB, Windows/Mac Print dialog, Android native)
@@ -1004,11 +993,16 @@ export default function POS({ products, customers, config, onAddTransaction, onR
     if (mode === 'print') {
       setLastCheckedInvoice(newInvoice);
       setShowReceiptModal(true);
-      
-      // Auto triggers window print after render
-      setTimeout(() => {
-        printThermalReceiptWindow(newInvoice.invoiceNumber, newInvoice);
-      }, 200);
+
+      if (config.enableBleThermalPrinter) {
+        // Call directly within user gesture so Web Bluetooth & mobile BLE execute immediately
+        void printThermalReceiptWindow(newInvoice.invoiceNumber, newInvoice);
+      } else {
+        // Auto triggers window print after render
+        setTimeout(() => {
+          printThermalReceiptWindow(newInvoice.invoiceNumber, newInvoice);
+        }, 200);
+      }
     } else if (mode === 'direct') {
       // Just toast / notice
       setShowDirectToast({
@@ -2291,7 +2285,7 @@ export default function POS({ products, customers, config, onAddTransaction, onR
                   <FileDown className="w-3.5 h-3.5" />
                   <span>PDF</span>
                 </button>
-                {(config.enableBleThermalPrinter || BlePrinterService.isSupported()) && (
+                {Boolean(config.enableBleThermalPrinter) && (
                   <button
                     type="button"
                     disabled={isPrintingBle}

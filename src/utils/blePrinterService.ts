@@ -15,16 +15,20 @@ export const KNOWN_BLE_SERVICES = [
   '0000ff00-0000-1000-8000-00805f9b34fb', // Generic Thermal Printer BLE
   '0000ae30-0000-1000-8000-00805f9b34fb', // Portable BLE Printer
   '0000fee7-0000-1000-8000-00805f9b34fb', // WeChat/Printer Serial BLE
+  '0000fee0-0000-1000-8000-00805f9b34fb', // Alternate Serial BLE
+  '0000fff0-0000-1000-8000-00805f9b34fb', // Generic POS FFF0 BLE
 ];
 
 export const KNOWN_BLE_WRITE_CHARACTERISTICS = [
   '0000ffe1-0000-1000-8000-00805f9b34fb',
+  '0000ffe2-0000-1000-8000-00805f9b34fb',
   '49535343-8841-43f4-a8d4-ecbe34729bb3',
   '49535343-1e4d-4bd9-ba61-23c647249616',
   '00002af1-0000-1000-8000-00805f9b34fb',
   'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
   '0000ff02-0000-1000-8000-00805f9b34fb',
   '0000ae01-0000-1000-8000-00805f9b34fb',
+  '0000fff2-0000-1000-8000-00805f9b34fb',
 ];
 
 const IGNORED_STANDARD_SERVICES = new Set(['1800', '1801', '180a', '180f']);
@@ -330,59 +334,73 @@ export class BlePrinterService {
     deviceInfo: BleDeviceInfo;
     chunkSize: number;
   }> {
-    // 1. On iOS CoreBluetooth, retrievePeripherals must be called after app restart before connect()
-    try {
-      const known = await BleClient.getDevices([info.id]);
-      if (!known || known.length === 0) {
-        // Quick background scan to let iOS/Android discover the peripheral if not cached
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          const finish = () => {
-            if (!settled) {
-              settled = true;
-              BleClient.stopLEScan().catch(() => {});
-              resolve();
-            }
-          };
-          const timer = setTimeout(finish, 3000);
-          BleClient.requestLEScan({ optionalServices: KNOWN_BLE_SERVICES }, (res) => {
-            if (res?.device?.deviceId === info.id) {
+    let alreadyConnectedServices: any[] | null = null;
+    if (this.connectedNativeDeviceId === info.id) {
+      try {
+        const s = await BleClient.getServices(info.id);
+        if (s && s.length > 0) {
+          alreadyConnectedServices = s;
+        }
+      } catch {
+        this.connectedNativeDeviceId = null;
+      }
+    }
+
+    if (!alreadyConnectedServices) {
+      // 1. On iOS CoreBluetooth, retrievePeripherals must be called after app restart before connect()
+      try {
+        const known = await BleClient.getDevices([info.id]);
+        if (!known || known.length === 0) {
+          // Quick background scan to let iOS/Android discover the peripheral if not cached
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (!settled) {
+                settled = true;
+                BleClient.stopLEScan().catch(() => {});
+                resolve();
+              }
+            };
+            const timer = setTimeout(finish, 3000);
+            BleClient.requestLEScan({ optionalServices: KNOWN_BLE_SERVICES }, (res) => {
+              if (res?.device?.deviceId === info.id) {
+                clearTimeout(timer);
+                finish();
+              }
+            }).catch(() => {
               clearTimeout(timer);
               finish();
-            }
-          }).catch(() => {
-            clearTimeout(timer);
-            finish();
+            });
           });
-        });
-      }
-    } catch {}
+        }
+      } catch {}
 
-    // 2. Connect (skip descriptor discovery for speed & reliability)
-    try {
-      await BleClient.connect(
-        info.id,
-        () => {
-          this.connectedNativeDeviceId = null;
-        },
-        { skipDescriptorDiscovery: true, timeout: 10000 }
-      );
-      this.connectedNativeDeviceId = info.id;
-    } catch (connErr: any) {
-      const msg = (connErr?.message || '').toLowerCase();
-      if (!msg.includes('already connected')) {
-        this.connectedNativeDeviceId = null;
-        throw new Error(
-          'تعذر الاتصال بطابعة البلوتوث. تأكد من تشغيل الطابعة وقربها من الهاتف أو أعد اقترانها.'
+      // 2. Connect (skip descriptor discovery for speed & reliability)
+      try {
+        await BleClient.connect(
+          info.id,
+          () => {
+            this.connectedNativeDeviceId = null;
+          },
+          { skipDescriptorDiscovery: true, timeout: 10000 }
         );
+        this.connectedNativeDeviceId = info.id;
+      } catch (connErr: any) {
+        const msg = (connErr?.message || '').toLowerCase();
+        if (!msg.includes('already connected')) {
+          this.connectedNativeDeviceId = null;
+          throw new Error(
+            'تعذر الاتصال بطابعة البلوتوث. تأكد من تشغيل الطابعة وقربها من الهاتف أو أعد اقترانها.'
+          );
+        }
+        this.connectedNativeDeviceId = info.id;
       }
-      this.connectedNativeDeviceId = info.id;
     }
 
     // 3. Discover services & characteristics for this session (required on iOS after reconnect)
     let activeInfo = { ...info };
     try {
-      const services = await BleClient.getServices(info.id);
+      const services = alreadyConnectedServices || (await BleClient.getServices(info.id));
       if (services && services.length > 0) {
         const resolved = this.selectBestServiceAndCharacteristic(services);
         activeInfo = {
@@ -464,7 +482,7 @@ export class BlePrinterService {
 
           // Give the thermal print head a brief breath between bands
           if (pIdx < packets.length - 1) {
-            await new Promise((r) => setTimeout(r, 45));
+            await new Promise((r) => setTimeout(r, 28));
           }
         }
       } finally {
@@ -530,7 +548,7 @@ export class BlePrinterService {
     meta: PdfDocumentMeta,
     paperWidth: '58mm' | '80mm',
     logoImg: HTMLImageElement | null
-  ): HTMLCanvasElement {
+  ): { canvas: HTMLCanvasElement; logoRect: { x: number; y: number; w: number; h: number } | null } {
     const is58 = paperWidth === '58mm';
     const targetDots = is58 ? 384 : 576;
     const pad = is58 ? 10 : 18;
@@ -545,11 +563,13 @@ export class BlePrinterService {
     const fontNum = `'Tahoma', 'Arial', sans-serif`;
 
     // Typography tuned directly for 203 DPI dots (no blurry fractional upscaling!)
-    const szStore = is58 ? 24 : 30;
-    const szMeta = is58 ? 15 : 19;
-    const szSmall = is58 ? 14 : 17;
-    const szItem = is58 ? 15 : 19;
-    const szTotal = is58 ? 20 : 25;
+    const szStore = is58 ? 26 : 34;
+    const szMeta = is58 ? 16 : 21;
+    const szSmall = is58 ? 15 : 19;
+    const szItem = is58 ? 16 : 21;
+    const szTotal = is58 ? 21 : 26;
+
+    let logoRect: { x: number; y: number; w: number; h: number } | null = null;
 
     const wrapLines = (
       ctx: CanvasRenderingContext2D,
@@ -605,20 +625,16 @@ export class BlePrinterService {
           size: number;
           weight?: string;
           align?: CanvasTextAlign;
-          maxWidth?: number;
           isNumeric?: boolean;
         }
       ) => {
         ctx.save();
+        ctx.direction = opts.isNumeric ? 'ltr' : isRTL ? 'rtl' : 'ltr';
         ctx.font = `${opts.weight || '800'} ${opts.size}px ${opts.isNumeric ? fontNum : fontText}`;
         ctx.fillStyle = '#000000';
         ctx.textAlign = opts.align || startAlign;
         ctx.textBaseline = 'top';
-        if (opts.maxWidth) {
-          ctx.fillText(String(text ?? ''), Math.round(x), Math.round(yPos), Math.round(opts.maxWidth));
-        } else {
-          ctx.fillText(String(text ?? ''), Math.round(x), Math.round(yPos));
-        }
+        ctx.fillText(String(text ?? ''), Math.round(x), Math.round(yPos));
         ctx.restore();
       };
 
@@ -627,18 +643,20 @@ export class BlePrinterService {
         ctx.fillRect(pad, Math.round(yPos), contentWidth, thickness);
       };
 
-      // 1. Logo (centered, crisp high-contrast)
+      // 1. Logo (centered, dithered cleanly in raster converter)
       if (logoImg && meta.showLogo !== false) {
         try {
-          const maxW = is58 ? 140 : 190;
-          const maxH = is58 ? 58 : 74;
+          const maxW = is58 ? 140 : 200;
+          const maxH = is58 ? 58 : 78;
           let drawW = logoImg.naturalWidth || logoImg.width || maxW;
           let drawH = logoImg.naturalHeight || logoImg.height || maxH;
           const s = Math.min(maxW / drawW, maxH / drawH);
           drawW = Math.round(drawW * s);
           drawH = Math.round(drawH * s);
           const logoX = Math.round((targetDots - drawW) / 2);
-          ctx.drawImage(logoImg, logoX, Math.round(y), drawW, drawH);
+          const logoY = Math.round(y);
+          ctx.drawImage(logoImg, logoX, logoY, drawW, drawH);
+          logoRect = { x: logoX, y: logoY, w: drawW, h: drawH };
           y += drawH + 10;
         } catch {}
       }
@@ -668,7 +686,6 @@ export class BlePrinterService {
           size: szSmall,
           weight: '700',
           align: 'center',
-          maxWidth: contentWidth,
         });
         y += szSmall + 6;
       }
@@ -684,7 +701,6 @@ export class BlePrinterService {
           size: szSmall - 1,
           weight: '700',
           align: 'center',
-          maxWidth: contentWidth,
           isNumeric: true,
         });
         y += szSmall + 5;
@@ -706,7 +722,6 @@ export class BlePrinterService {
           size: szMeta,
           weight: '900',
           align: 'center',
-          maxWidth: contentWidth - 16,
         });
         y += bh + 6;
       }
@@ -720,15 +735,15 @@ export class BlePrinterService {
         size: szMeta,
         weight: '800',
         align: startAlign,
-        maxWidth: contentWidth * 0.52,
       });
-      drawText(meta.date || '', endX, y, {
-        size: szSmall,
-        weight: '700',
-        align: endAlign,
-        maxWidth: contentWidth * 0.48,
-        isNumeric: true,
-      });
+      if (meta.date) {
+        drawText(meta.date, endX, y + 2, {
+          size: szSmall - 1,
+          weight: '700',
+          align: endAlign,
+          isNumeric: true,
+        });
+      }
       y += szMeta + 8;
 
       const customerText = `${meta.partyLabel || (isRTL ? 'الزبون :' : 'Client :')} ${
@@ -737,29 +752,24 @@ export class BlePrinterService {
       const sellerText =
         meta.showCashier !== false ? `${isRTL ? 'البائع:' : 'Vendeur:'} ${meta.sellerName || 'admin'}` : '';
 
-      if (is58) {
-        drawText(customerText, startX, y, { size: szMeta, weight: '800', align: startAlign, maxWidth: contentWidth });
+      const custLines = wrapLines(
+        ctx,
+        customerText,
+        is58 || !sellerText ? contentWidth : contentWidth * 0.58,
+        `800 ${szMeta}px ${fontText}`
+      ).slice(0, 2);
+      drawText(custLines[0], startX, y, { size: szMeta, weight: '800', align: startAlign });
+      if (!is58 && sellerText) {
+        drawText(sellerText, endX, y, { size: szSmall, weight: '800', align: endAlign });
+      }
+      y += szMeta + 7;
+      for (let ci = 1; ci < custLines.length; ci++) {
+        drawText(custLines[ci], startX, y, { size: szMeta, weight: '800', align: startAlign });
         y += szMeta + 6;
-        if (sellerText) {
-          drawText(sellerText, startX, y, { size: szSmall, weight: '700', align: startAlign, maxWidth: contentWidth });
-          y += szSmall + 6;
-        }
-      } else {
-        drawText(customerText, startX, y, {
-          size: szMeta,
-          weight: '800',
-          align: startAlign,
-          maxWidth: sellerText ? contentWidth * 0.6 : contentWidth,
-        });
-        if (sellerText) {
-          drawText(sellerText, endX, y, {
-            size: szMeta,
-            weight: '800',
-            align: endAlign,
-            maxWidth: contentWidth * 0.38,
-          });
-        }
-        y += szMeta + 8;
+      }
+      if (is58 && sellerText) {
+        drawText(sellerText, startX, y, { size: szSmall, weight: '700', align: startAlign });
+        y += szSmall + 6;
       }
 
       drawSolidRule(y, 2);
@@ -943,6 +953,7 @@ export class BlePrinterService {
     const totalHeight = Math.max(240, paintReceipt(scratchCtx));
 
     // Pass 2: Render crisp 1:1 at exact native thermal dot resolution
+    logoRect = null;
     const canvas = document.createElement('canvas');
     canvas.width = targetDots;
     canvas.height = totalHeight;
@@ -952,7 +963,7 @@ export class BlePrinterService {
     ctx.fillRect(0, 0, targetDots, totalHeight);
     paintReceipt(ctx);
 
-    return canvas;
+    return { canvas, logoRect };
   }
 
   /**
@@ -963,26 +974,89 @@ export class BlePrinterService {
     meta: PdfDocumentMeta,
     paperWidth: '58mm' | '80mm' = '80mm'
   ): Promise<void> {
+    if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
+      await (document as any).fonts.ready.catch(() => {});
+    }
     const logoImg = await loadLogoImage(meta.storeLogoUrl);
-    const canvas = this.renderHighContrastThermalCanvas(meta, paperWidth, logoImg);
+    const { canvas, logoRect } = this.renderHighContrastThermalCanvas(meta, paperWidth, logoImg);
     const imgData = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
-    const packets = this.convertImageDataToEscPosBands(imgData, canvas.width, canvas.height);
+    const packets = this.convertImageDataToEscPosBands(imgData, canvas.width, canvas.height, logoRect);
     await this.sendEscPosPackets(packets);
   }
 
   /**
-   * Encodes canvas image data into banded ESC/POS Monochrome Raster Commands:
+   * Encodes canvas image data into small banded ESC/POS Monochrome Raster Commands:
    * - Packet 0: ESC @ (init)
-   * - Band packets (128 dot-rows each): GS v 0 0 xL xH yL yH + [raster bytes]
+   * - Band packets (24 dot-rows each, ~1.7KB for 80mm so BLE/UART buffers never overflow): GS v 0 0 xL xH yL yH + [raster bytes]
    * - Final packet: ESC d 5 (feed 5 lines for tear bar)
    */
   private static convertImageDataToEscPosBands(
     imgData: ImageData,
     width: number,
-    height: number
+    height: number,
+    logoRect: { x: number; y: number; w: number; h: number } | null = null
   ): Uint8Array[] {
     const widthBytes = Math.ceil(width / 8);
     const data = imgData.data;
+
+    // Build 1-bit monochrome pixel array (1 = black dot, 0 = white)
+    // Use Floyd-Steinberg dithering ONLY inside logoRect so logos stay detailed while text remains razor sharp
+    const mono = new Uint8Array(width * height);
+    const grayBuf = logoRect ? new Float32Array(logoRect.w * logoRect.h) : null;
+    if (logoRect && grayBuf) {
+      for (let ly = 0; ly < logoRect.h; ly++) {
+        const y = logoRect.y + ly;
+        if (y < 0 || y >= height) continue;
+        for (let lx = 0; lx < logoRect.w; lx++) {
+          const x = logoRect.x + lx;
+          if (x < 0 || x >= width) continue;
+          const idx = (y * width + x) * 4;
+          const a = data[idx + 3] / 255;
+          const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+          // Composite over white background
+          grayBuf[ly * logoRect.w + lx] = lum * a + 255 * (1 - a);
+        }
+      }
+      for (let ly = 0; ly < logoRect.h; ly++) {
+        for (let lx = 0; lx < logoRect.w; lx++) {
+          const gi = ly * logoRect.w + lx;
+          const oldVal = grayBuf[gi];
+          const newVal = oldVal < 145 ? 0 : 255;
+          const err = oldVal - newVal;
+          const x = logoRect.x + lx;
+          const y = logoRect.y + ly;
+          if (y >= 0 && y < height && x >= 0 && x < width && newVal === 0) {
+            mono[y * width + x] = 1;
+          }
+          if (lx + 1 < logoRect.w) grayBuf[gi + 1] += (err * 7) / 16;
+          if (ly + 1 < logoRect.h) {
+            if (lx > 0) grayBuf[gi + logoRect.w - 1] += (err * 3) / 16;
+            grayBuf[gi + logoRect.w] += (err * 5) / 16;
+            if (lx + 1 < logoRect.w) grayBuf[gi + logoRect.w + 1] += (err * 1) / 16;
+          }
+        }
+      }
+    }
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (
+          logoRect &&
+          x >= logoRect.x &&
+          x < logoRect.x + logoRect.w &&
+          y >= logoRect.y &&
+          y < logoRect.y + logoRect.h
+        ) {
+          continue;
+        }
+        const idx = (y * width + x) * 4;
+        const a = data[idx + 3];
+        const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        if (a > 110 && lum < 195) {
+          mono[y * width + x] = 1;
+        }
+      }
+    }
 
     // Trim trailing completely blank white rows at the bottom to avoid wasting paper
     let effectiveHeight = height;
@@ -990,9 +1064,7 @@ export class BlePrinterService {
       const y = effectiveHeight - 1;
       let rowHasDot = false;
       for (let x = 0; x < width; x++) {
-        const idx = (y * width + x) * 4;
-        const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-        if (data[idx + 3] > 128 && lum < 210) {
+        if (mono[y * width + x] === 1) {
           rowHasDot = true;
           break;
         }
@@ -1006,7 +1078,7 @@ export class BlePrinterService {
     // Initialize printer once
     packets.push(new Uint8Array([0x1b, 0x40]));
 
-    const BAND_HEIGHT = 128;
+    const BAND_HEIGHT = 24;
     for (let startY = 0; startY < effectiveHeight; startY += BAND_HEIGHT) {
       const bandRows = Math.min(BAND_HEIGHT, effectiveHeight - startY);
       const header = [
@@ -1029,14 +1101,8 @@ export class BlePrinterService {
           let byteVal = 0;
           for (let b = 0; b < 8; b++) {
             const x = xByte * 8 + b;
-            if (x < width) {
-              const idx = (y * width + x) * 4;
-              const a = data[idx + 3];
-              const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-              // High-contrast threshold (< 210) keeps anti-aliased Arabic & divider strokes crisp and dark
-              if (a > 128 && lum < 210) {
-                byteVal |= 1 << (7 - b);
-              }
+            if (x < width && mono[y * width + x] === 1) {
+              byteVal |= 1 << (7 - b);
             }
           }
           bandBuf[offset++] = byteVal;
